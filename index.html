@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Libro de clase</title>
+<title>Libro de clase · USCO</title>
 <meta name="description" content="Notas, asistencia y estadísticas de tus cursos, conectado con Google Classroom">
-<meta name="theme-color" content="#0b1f4b">
+<meta name="theme-color" content="#6D1B2B">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png" type="image/png">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
@@ -14,39 +14,51 @@
 <meta name="apple-mobile-web-app-title" content="Libro de clase">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@500;700;800&family=Red+Hat+Text:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
-/* VOICE: herramienta de trabajo del profesor, sobria, precisa, rápida de leer en clase.
+/* VOICE: herramienta institucional del docente USCO, sobria y precisa.
    IDEA: el libro de calificaciones en papel: planilla con columnas por corte y una franja de encabezado.
    PICTURE: la propia planilla de notas y la lista de asistencia, editables, como centro de la página.
-   COLOUR and TYPE: banda azul oxford, paneles blancos, magenta solo para riesgo y resultados; Red Hat Display + Text.
+   COLOUR and TYPE: identidad USCO como BMEUsco: vino y ocre sobre papel, rojo solo para riesgo; Source Serif 4 + Inter.
    LAYOUT: banda superior con cursos, contenido a 1240px, tablas con primera columna fija, apiladas en móvil. */
 :root{color-scheme:light dark;
---bg:light-dark(#ffffff,#070f26);--panel:light-dark(#ffffff,#0e1a3a);--ink:light-dark(#0b1630,#e8ecf6);--mute:light-dark(#5a6680,#9aa6c2);
---line:light-dark(#dde2ec,#22305a);--soft:light-dark(#f3f5fa,#111f45);--band:#0b1f4b;--band2:#14306e;--acc:#e0115f;--ok:light-dark(#1d5fd6,#7fa8ff);--warn:light-dark(#a35f00,#ffb547)}
+--bg:light-dark(#F6F3EC,#16100f);--panel:light-dark(#ffffff,#221a18);--ink:light-dark(#2A2521,#efe9df);--mute:light-dark(#71695E,#b3a898);
+--line:light-dark(#DCD3BF,#3a2f2b);--soft:light-dark(#EFE9DC,#2b2220);--band:#6D1B2B;--band2:#4E121E;--ocre:#B9862E;--acc:light-dark(#A6332B,#ff8a7a);--ok:light-dark(#1f5f8b,#8cc4ec);--warn:light-dark(#8F6620,#e6b45c)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
-h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.08;margin:0;text-wrap:balance}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Inter",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Source Serif 4",Georgia,serif;line-height:1.08;margin:0;text-wrap:balance}
 h1{font-size:clamp(28px,4vw,42px);font-weight:800}h2{font-size:22px;font-weight:700}h3{font-size:17px;font-weight:700}
 .band{padding:clamp(20px,3vw,40px) max(4vw,16px)}.wrap{max-width:1240px;margin:0 auto}
-header.top{background:var(--band);color:#fff;padding:calc(8px + env(safe-area-inset-top)) max(4vw,16px,env(safe-area-inset-right)) 0;position:sticky;top:0;z-index:20}
-.tb{max-width:1240px;margin:0 auto;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.brand{font:800 20px "Red Hat Display",sans-serif;display:flex;align-items:center;gap:10px;cursor:pointer;background:none;border:0;color:#fff;padding:0}
+.lh{background:var(--panel);border-bottom:3px solid var(--band);box-shadow:0 2px 0 var(--ocre);padding:calc(10px + env(safe-area-inset-top)) max(4vw,16px) 10px}
+.lhin{max-width:1240px;margin:0 auto;display:flex;align-items:center;gap:12px}
+.seal-b{background:none;border:0;padding:0;cursor:pointer;flex:none;display:flex}.seal{width:42px;height:auto;display:block}
+.lht{min-width:0}.inst{font:600 15px/1.2 "Source Serif 4",Georgia,serif;color:var(--band);letter-spacing:.01em}
+:root:not([data-theme=light]) .inst{color:light-dark(#6D1B2B,#e8a3ad)}
+.lhsub{font-size:13px;color:var(--mute);line-height:1.3}
+.lhdoc{background:none;border:0;padding:0;font:13px "Inter",sans-serif;color:var(--mute);cursor:pointer;text-align:left}.lhdoc b{color:var(--ink);font-weight:600}.lhdoc:hover b{text-decoration:underline}
+.lhr{margin-left:auto;flex:none}.app-badge{display:inline-flex;font-size:12px;color:var(--band);background:color-mix(in srgb,var(--band) 8%,transparent);border:1px solid var(--band);border-radius:20px;padding:3px 10px}
+:root:not([data-theme=light]) .app-badge{color:light-dark(#6D1B2B,#e8a3ad);border-color:currentColor}
+@media(max-width:600px){.lhr{display:none}.inst{font-size:14px}.tb{flex-wrap:wrap;gap:0}.tbr{order:-1;width:100%;justify-content:flex-end;padding-top:4px}.tbr .sync,#inst{min-height:34px}nav.cn{flex-basis:100%}}
+header.top{background:var(--band);color:#fff;padding:0 max(4vw,16px);position:sticky;top:0;z-index:20}
+.tbr{margin-left:auto;display:flex;gap:10px;align-items:center;flex:none}
+#inst{background:transparent;color:#fff;border-color:rgba(255,255,255,.35);min-height:36px}
+.tb{max-width:1240px;margin:0 auto;display:flex;align-items:center;gap:12px}
+.brand{font:800 20px "Source Serif 4",sans-serif;display:flex;align-items:center;gap:10px;cursor:pointer;background:none;border:0;color:#fff;padding:0}
 .brand svg{flex:none}
-.sync{font:13px "Red Hat Text",sans-serif;color:#b9c6e6;display:flex;align-items:center;gap:6px;background:none;border:0;cursor:pointer;min-height:44px;padding:0 4px}.sync:hover{color:#fff}.sync i{width:8px;height:8px;border-radius:50%;background:#5fd38d;display:inline-block}.sync.bad i{background:var(--acc)}
-nav.cn{max-width:1240px;margin:10px auto 0;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
-nav.cn button{flex:none;background:none;border:0;color:#c9d4ee;font:600 15px "Red Hat Text",sans-serif;padding:10px 14px 12px;border-bottom:3px solid transparent;cursor:pointer;display:flex;align-items:center;gap:8px;min-height:44px}
-nav.cn button.on{color:#fff;border-color:var(--acc)}nav.cn button:hover{color:#fff}
+.sync{font:13px "Inter",sans-serif;color:#f0dfe2;display:flex;align-items:center;gap:6px;background:none;border:0;cursor:pointer;min-height:44px;padding:0 4px}.sync:hover{color:#fff}.sync i{width:8px;height:8px;border-radius:50%;background:#5fd38d;display:inline-block}.sync.bad i{background:var(--acc)}
+nav.cn{flex:1 1 auto;display:flex;gap:4px;overflow-x:auto;scrollbar-width:none}
+nav.cn button{flex:none;background:none;border:0;color:#f0dfe2;font:600 15px "Inter",sans-serif;padding:10px 14px 12px;border-bottom:3px solid transparent;cursor:pointer;display:flex;align-items:center;gap:8px;min-height:44px}
+nav.cn button.on{color:#fff;border-color:var(--ocre)}nav.cn button:hover{color:#fff}
 .dot{width:10px;height:10px;border-radius:3px;flex:none;display:inline-block}
-.btn{font:600 15px "Red Hat Text",sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px;white-space:nowrap;text-decoration:none}
+.btn{font:600 15px "Inter",sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px;white-space:nowrap;text-decoration:none}
 .btn:hover{background:var(--soft)}.btn.pri{background:var(--band);color:#fff;border-color:var(--band)}.btn.pri:hover{background:var(--band2)}
 .btn.dan{color:var(--acc);border-color:color-mix(in srgb,var(--acc) 40%,var(--line))}.btn.sm{min-height:36px;padding:0 12px;font-size:14px}
 .btn.ghost{border-color:transparent;background:none}
-:root:not([data-theme=light]) .btn.pri{background:#2a4fa8;border-color:#2a4fa8}
+:root:not([data-theme=light]) .btn.pri{background:light-dark(#6D1B2B,#8a2a3c);border-color:light-dark(#6D1B2B,#8a2a3c)}
 @media (prefers-color-scheme:light){:root:not([data-theme=dark]) .btn.pri{background:var(--band)}}
-:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
-input,select,textarea{font:16px "Red Hat Text",sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;width:100%}
+:focus-visible{outline:3px solid var(--ocre);outline-offset:2px}
+input,select,textarea{font:16px "Inter",sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-height:44px;width:100%}
 textarea{min-height:140px;resize:vertical}
 label.f{display:block;font-size:14px;font-weight:600;color:var(--mute);margin-bottom:12px}label.f>input,label.f>select,label.f>textarea{margin-top:4px;color:var(--ink);font-weight:400}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row.end{justify-content:flex-end}.sp{flex:1}
@@ -56,22 +68,22 @@ label.f{display:block;font-size:14px;font-weight:600;color:var(--mute);margin-bo
 .muted{color:var(--mute)}.small{font-size:13px}
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .kpi{border:1px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel)}
-.kpi b{display:block;font:800 clamp(26px,3vw,34px)/1.1 "Red Hat Display",sans-serif;white-space:nowrap}.kpi span{font-size:13px;color:var(--mute)}
+.kpi b{display:block;font:800 clamp(26px,3vw,34px)/1.1 "Source Serif 4",sans-serif;white-space:nowrap}.kpi span{font-size:13px;color:var(--mute)}
 .kpi.alert b{color:var(--acc)}
-.hero{background:var(--band);color:#fff;padding-top:8px}.hero .muted{color:#b9c6e6}.hero .kpi{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14)}.hero .kpi span{color:#b9c6e6}
-.hero .kpi.alert b{color:#ff6b9e}
+.hero{background:var(--band);color:#fff;padding-top:8px}.hero .muted{color:#f0dfe2}.hero .kpi{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.14)}.hero .kpi span{color:#f0dfe2}
+.hero .kpi.alert b{color:#F2C46D}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
 .card{border:1px solid var(--line);border-radius:14px;background:var(--panel);overflow:hidden;display:flex;flex-direction:column}
 .card .ch{padding:16px 18px 10px;border-top:6px solid var(--c)}.card .cb{padding:0 18px 16px;flex:1}.card .cf{padding:12px 18px;border-top:1px solid var(--line);display:flex;gap:8px;flex-wrap:wrap}
-.mini{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}.mini div{font-size:12px;color:var(--mute)}.mini b{display:block;font:700 20px "Red Hat Display",sans-serif;color:var(--ink)}
+.mini{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}.mini div{font-size:12px;color:var(--mute)}.mini b{display:block;font:700 20px "Source Serif 4",sans-serif;color:var(--ink)}
 .dist{display:flex;height:34px;align-items:flex-end;gap:3px}.dist i{flex:1;background:var(--c);opacity:.85;border-radius:3px 3px 0 0;min-height:2px}.dist i.lo{background:var(--acc)}
 .distl{display:flex;gap:3px;font-size:11px;color:var(--mute)}.distl span{flex:1;text-align:center}
-.new{border:2px dashed var(--line);border-radius:14px;display:grid;place-items:center;min-height:200px;cursor:pointer;background:none;color:var(--mute);font:600 16px "Red Hat Text",sans-serif}
+.new{border:2px dashed var(--line);border-radius:14px;display:grid;place-items:center;min-height:200px;cursor:pointer;background:none;color:var(--mute);font:600 16px "Inter",sans-serif}
 .new:hover{border-color:var(--ok);color:var(--ok)}
-.chead{background:var(--band);color:#fff;padding:18px max(4vw,16px) 0}.chead .muted{color:#b9c6e6}
+.chead{background:var(--band);color:#fff;padding:18px max(4vw,16px) 0}.chead .muted{color:#f0dfe2}
 .chead a{color:#fff}
 .tabs{display:flex;gap:2px;overflow-x:auto;margin-top:14px;scrollbar-width:none}
-.tabs button{flex:none;background:rgba(255,255,255,.08);color:#d7def0;border:0;border-radius:8px 8px 0 0;padding:10px 16px;font:600 15px "Red Hat Text",sans-serif;cursor:pointer;min-height:44px}
+.tabs button{flex:none;background:rgba(255,255,255,.08);color:#d7def0;border:0;border-radius:8px 8px 0 0;padding:10px 16px;font:600 15px "Inter",sans-serif;cursor:pointer;min-height:44px}
 .tabs button.on{background:var(--bg);color:var(--ink)}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%}
@@ -90,12 +102,12 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .kc{background:color-mix(in srgb,var(--soft) 70%,transparent);font-weight:600}
 .lo{color:var(--acc)}.hi{color:var(--ok)}
 .res{font-weight:700}
-.nm{background:none;border:0;padding:0;font:600 15px "Red Hat Text",sans-serif;color:var(--ink);cursor:pointer;text-align:left}
+.nm{background:none;border:0;padding:0;font:600 15px "Inter",sans-serif;color:var(--ink);cursor:pointer;text-align:left}
 .nm:hover{text-decoration:underline}.nm+small{display:block;color:var(--mute);font-size:12px}
 .tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:2px 8px;border-radius:999px;background:var(--soft);white-space:nowrap;margin:1px 2px 1px 0}
 .tag.r{background:color-mix(in srgb,var(--acc) 15%,transparent);color:var(--acc);font-weight:600}
 .tag.w{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn);font-weight:600}
-.as{width:38px;height:38px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font:700 14px "Red Hat Text",sans-serif;cursor:pointer;color:var(--mute)}
+.as{width:38px;height:38px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font:700 14px "Inter",sans-serif;cursor:pointer;color:var(--mute)}
 .as.P{background:color-mix(in srgb,var(--ok) 12%,transparent);color:var(--ok);border-color:transparent}
 .as.A{background:var(--acc);color:#fff;border-color:var(--acc)}
 .as.T{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn);border-color:transparent}
@@ -112,6 +124,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .sheet.wide{width:min(980px,100%)}
 .sheet h2{margin-bottom:14px}
 #dlg{z-index:60}
+.ft{text-align:center;font-size:12px;color:var(--mute);padding:24px 16px calc(24px + env(safe-area-inset-bottom))}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--band);color:#fff;padding:12px 18px;border-radius:10px;z-index:70;opacity:0;pointer-events:none;transition:opacity .2s;max-width:90vw}
 #toast.on{opacity:1}
 .empty{text-align:center;padding:40px 16px}.empty p{max-width:560px;margin:10px auto 20px}
@@ -123,23 +136,23 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 </style>
 </head>
 <body>
+<div class="lh"><div class="lhin">
+  <button class="seal-b" data-do="go-inicio" aria-label="Inicio"><img class="seal" src="icons/usco-seal.png" alt="Escudo Universidad Surcolombiana" width="42" height="43"></button>
+  <div class="lht"><div class="inst">UNIVERSIDAD SURCOLOMBIANA</div><div class="lhsub" id="lhsub"></div><button class="lhdoc" id="lhdoc" data-do="perfil"></button></div>
+  <span class="lhr"><span class="app-badge"><b>Libro de clase</b></span></span>
+</div></div>
 <header class="top">
-  <div class="tb">
-    <button class="brand" data-do="go-inicio" aria-label="Inicio">
-      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true"><rect x="3" y="4" width="24" height="22" rx="3" fill="#fff"/><rect x="3" y="4" width="24" height="6" rx="3" fill="#e0115f"/><path d="M8 15h14M8 19h14M8 23h9M13 10v16M19 10v16" stroke="#0b1f4b" stroke-width="1.4"/></svg>
-      Libro de clase
-    </button>
-    <span style="margin-left:auto;display:flex;gap:10px;align-items:center"><button class="btn sm" id="inst" data-do="install" hidden style="background:transparent;color:#fff;border-color:rgba(255,255,255,.35)">Instalar app</button><button class="sync" id="sync" data-do="g-sync"><i></i><span>Cargando…</span></button></span>
+  <div class="tb"><nav class="cn" id="nav"></nav>
+    <span class="tbr"><button class="btn sm" id="inst" data-do="install" hidden>Instalar app</button><button class="sync" id="sync" data-do="g-sync"><i></i><span>Cargando…</span></button></span>
   </div>
-  <nav class="cn" id="nav"></nav>
 </header>
 <main id="app"></main>
+<footer class="ft">Universidad Surcolombiana · Libro de clase · versión <span id="ver">2026-11-20-a</span></footer>
 <div id="modal" class="modal" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <div id="dlg" class="modal" hidden><div class="sheet" style="width:min(440px,100%)" id="dlgb" role="alertdialog"></div></div>
 <div id="toast" role="status"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="config.js"></script>
-<script src="https://accounts.google.com/gsi/client" async defer></script>
 <script src="app.js"></script>
 </body>
 </html>

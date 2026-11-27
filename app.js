@@ -20,104 +20,114 @@ let S={cfg:{semestre:'2026-2'},cursos:[],est:{},cd:{}};
 let V={view:'inicio',cid:null,tab:'notas',qe:''};
 try{Object.assign(V,JSON.parse(localStorage.getItem('lc_view')||'{}'))}catch(e){}
 let mode='cargando';
-/* ---------- guardado local + Google Drive ---------- */
-const LK='lc_state_v1',LSY='lc_sync_v1',FN='libro-de-clase.json',DRV='https://www.googleapis.com/drive/v3',CLR='https://classroom.googleapis.com/v1';
-let SY={fid:null,remoteMod:null,dirty:false,email:'',last:null};
+/* ---------- guardado local + Google Sheets (Apps Script) ---------- */
+const LK='lc_state_v1',LSY='lc_sync_v2',LSRV='lc_srv_v1';
+let SY={rev:'',dirty:false,last:null,hoja:'',url:''};
 try{Object.assign(SY,JSON.parse(localStorage.getItem(LSY)||'{}'))}catch(e){}
 const saveSY=()=>{try{localStorage.setItem(LSY,JSON.stringify(SY))}catch(e){}};
+const SRV={url:(window.LC_CONFIG&&LC_CONFIG.scriptUrl)||'',clave:''};
+try{const v=JSON.parse(localStorage.getItem(LSRV)||'{}');if(v.url)SRV.url=v.url;SRV.clave=v.clave||''}catch(e){}
+const saveSRV=()=>{try{localStorage.setItem(LSRV,JSON.stringify({url:SRV.url,clave:SRV.clave}))}catch(e){}};
+const srvOk=()=>!!(SRV.url&&SRV.clave);
 let tSave=null,tPush=null,rev=0;
+const G={busy:false,err:null};
 function saveLocal(){try{localStorage.setItem(LK,JSON.stringify(S))}catch(e){toast('No hay espacio en este dispositivo: descarga un respaldo')}}
 function mark(){rev++;S.updated=new Date().toISOString();clearTimeout(tSave);tSave=setTimeout(saveLocal,250);SY.dirty=true;saveSY();schedPush();syncUI()}
 const markAll=mark;
 function saveView(){try{localStorage.setItem('lc_view',JSON.stringify(V))}catch(e){}}
-const SCOPES=['https://www.googleapis.com/auth/drive.appdata','https://www.googleapis.com/auth/classroom.courses.readonly','https://www.googleapis.com/auth/classroom.rosters.readonly','https://www.googleapis.com/auth/classroom.profile.emails','https://www.googleapis.com/auth/classroom.coursework.students.readonly'].join(' ');
-const G={token:null,exp:0,client:null,busy:false,err:null,cid:''};
-G.cid=(window.LC_CONFIG&&LC_CONFIG.clientId)||(()=>{try{return localStorage.getItem('lc_cid')||''}catch(e){return''}})();
-const tokOk=()=>!!G.token&&Date.now()<G.exp-60000;
-function gToken(){
-  return new Promise((res,rej)=>{
-    if(tokOk())return res(G.token);
-    if(!G.cid)return rej(new Error('Falta configurar el ID de cliente de Google'));
-    if(!(window.google&&google.accounts&&google.accounts.oauth2))return rej(new Error('No se pudo cargar el inicio de sesión de Google (¿sin internet?)'));
-    if(!G.client)G.client=google.accounts.oauth2.initTokenClient({client_id:G.cid,scope:SCOPES,callback:()=>{}});
-    G.client.callback=r=>{if(r.error)return rej(new Error(r.error_description||r.error));G.token=r.access_token;G.exp=Date.now()+(+r.expires_in||3600)*1000;syncUI();res(G.token)};
-    G.client.error_callback=e=>rej(new Error(e&&e.type==='popup_closed'?'Cerraste la ventana de Google':'Google no respondió ('+(e&&e.type||'error')+')'));
-    G.client.requestAccessToken({prompt:SY.email?'':'consent',login_hint:SY.email||undefined});
-  });
+async function srv(accion,params={},post){
+  if(!srvOk())throw new Error('Falta conectar la hoja de Google Sheets');
+  if(navigator.onLine===false)throw new Error('Sin conexión a internet');
+  let r;
+  try{
+    if(post)r=await fetch(SRV.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({accion,clave:SRV.clave,...params}),cache:'no-store'});
+    else r=await fetch(SRV.url+'?'+new URLSearchParams({accion,clave:SRV.clave,...params}),{cache:'no-store'});
+  }catch(e){throw new Error('No se pudo contactar el servicio de Google (revisa la URL y la conexión)')}
+  let j;try{j=await r.json()}catch(e){throw new Error('El servicio no respondió como se esperaba. ¿La URL termina en /exec y la implementación es "Cualquier usuario"?')}
+  if(!j.ok&&!j.conflict){const e=new Error(j.error||'Error del servicio');e.code=j.code;throw e}
+  return j;
 }
-async function gfetch(url,opt={}){
-  const t=await gToken();
-  const r=await fetch(url,{...opt,headers:{...(opt.headers||{}),Authorization:'Bearer '+t}});
-  if(!r.ok){let m='';try{const j=await r.json();m=j.error&&(j.error.message||j.error.status)||''}catch(e){}const e=new Error(m||('Error '+r.status));e.status=r.status;if(r.status===401){G.token=null;syncUI()}throw e}
-  return r;
+/* hojas legibles: solo se envían las que cambiaron */
+let sentSheets={};
+function hojasLegibles(){
+  const out=[];if(!S.cursos.length)return out;
+  for(const c of S.cursos){const t=tablasCurso(c);const base=(c.corto||c.nombre).slice(0,40)+(c.grupo?' G'+c.grupo:'');
+    out.push({nombre:'Notas · '+base,filas:t.N,encabezado:t.enc},{nombre:'Asistencia · '+base,filas:t.A,encabezado:t.enc})}
+  const E=[...membrete(),[],['Código','Nombre','Correo','Cursos']];
+  for(const s of Object.values(S.est).sort((a,b)=>norm(a.nombre).localeCompare(norm(b.nombre))))E.push([s.codigo||'',s.nombre,s.correo||'',cursosDe(s.id).map(c=>(c.corto||c.nombre)+(c.grupo?' G'+c.grupo:'')).join(', ')]);
+  out.push({nombre:'Estudiantes',filas:E,encabezado:membrete().length});
+  return out;
 }
-const gjson=async(u,o)=>(await gfetch(u,o)).json();
-async function gall(url,key){let out=[],tok='';do{const r=await gjson(url+(url.includes('?')?'&':'?')+'pageSize=100'+(tok?'&pageToken='+encodeURIComponent(tok):''));out=out.concat(r[key]||[]);tok=r.nextPageToken||''}while(tok);return out}
-async function driveFind(){const r=await gjson(`${DRV}/files?spaces=appDataFolder&orderBy=modifiedTime desc&fields=files(id,modifiedTime)&q=${encodeURIComponent(`name='${FN}'`)}`);return(r.files||[])[0]||null}
-async function driveWrite(){
-  const data=JSON.stringify(S);
-  if(SY.fid)return gjson(`https://www.googleapis.com/upload/drive/v3/files/${SY.fid}?uploadType=media&fields=id,modifiedTime`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:data});
-  const b='lcb'+Date.now();
-  const body=`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name:FN,parents:['appDataFolder']})}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${data}\r\n--${b}--`;
-  return gjson('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,modifiedTime',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body});
-}
-function schedPush(){clearTimeout(tPush);if(tokOk())tPush=setTimeout(()=>push().catch(()=>{}),2500)}
-async function push(force){
+function schedPush(){clearTimeout(tPush);if(srvOk())tPush=setTimeout(()=>push().catch(()=>{}),3500)}
+async function push(forzar){
   if(G.busy){schedPush();return}
-  if(!SY.dirty&&!force)return;
+  if(!SY.dirty&&!forzar)return;
   G.busy=true;syncUI();const r0=rev;
   try{
-    let meta=null;
-    if(SY.fid){try{meta=await gjson(`${DRV}/files/${SY.fid}?fields=id,modifiedTime`)}catch(e){if(e.status===404)SY.fid=null;else throw e}}
-    if(meta&&SY.remoteMod&&meta.modifiedTime!==SY.remoteMod){G.busy=false;return conflict(meta)}
-    const r=await driveWrite();SY.fid=r.id;SY.remoteMod=r.modifiedTime;if(rev===r0)SY.dirty=false;SY.last=new Date().toISOString();saveSY();G.err=null;
+    const all=hojasLegibles();const hojas=all.filter(h=>sentSheets[h.nombre]!==JSON.stringify(h.filas));
+    const j=await srv('guardar',{baseRev:SY.rev||'',forzar:!!forzar,estado:S,nombres:all.map(h=>h.nombre),hojas},true);
+    if(j.conflict){G.busy=false;syncUI();return conflict(j)}
+    hojas.forEach(h=>sentSheets[h.nombre]=JSON.stringify(h.filas));
+    SY.rev=j.rev;if(rev===r0)SY.dirty=false;SY.last=new Date().toISOString();saveSY();G.err=null;
   }catch(e){G.err=e}
   G.busy=false;syncUI();if(SY.dirty&&!G.err)schedPush();
 }
-async function loadRemote(f){
-  const d=await gjson(`${DRV}/files/${f.id}?alt=media`);
-  if(!d||!Array.isArray(d.cursos))throw new Error('El archivo de Drive no es válido');
-  applyState(d);SY.fid=f.id;SY.remoteMod=f.modifiedTime;SY.dirty=false;SY.last=new Date().toISOString();saveSY();saveLocal();render();toast('Datos actualizados desde tu Drive');
+async function loadRemote(){
+  const j=await srv('leer');
+  if(!j.estado||!Array.isArray(j.estado.cursos))throw new Error('La hoja no tiene datos válidos');
+  const perfilLocal=S.perfil;applyState(j.estado);if(!S.perfil&&perfilLocal)S.perfil=perfilLocal;
+  SY.rev=j.rev;SY.dirty=false;SY.last=new Date().toISOString();saveSY();saveLocal();sentSheets={};render();toast('Datos actualizados desde tu hoja de Google');
 }
-async function conflict(f){
-  const useRemote=await ask(`Tu Drive tiene una versión guardada el ${fdt(f.modifiedTime)} desde otro dispositivo, y en este hay cambios sin subir. ¿Cuál conservo?`,'Usar la de Drive',false,'Conservar la de este dispositivo');
-  if(useRemote)await loadRemote(f);else{SY.remoteMod=f.modifiedTime;saveSY();await push(true)}
+async function conflict(j){
+  const useRemote=await ask(`Tu hoja de Google tiene una versión guardada el ${fdt(j.actualizado)} desde otro dispositivo, y en este hay cambios sin subir. ¿Cuál conservo?`,'Usar la de la hoja',false,'Conservar la de este dispositivo');
+  if(useRemote)await loadRemote();else await push(true);
 }
 async function pull(){
   G.busy=true;syncUI();
   try{
-    const f=await driveFind();G.busy=false;
-    if(!f){SY.fid=null;SY.remoteMod=null;saveSY();if(S.cursos.length)await push(true);return}
-    SY.fid=f.id;
-    if(f.modifiedTime===SY.remoteMod){if(SY.dirty)await push();return}
-    if(!SY.dirty||!S.cursos.length)await loadRemote(f);else await conflict(f);
+    const p=await srv('ping');SY.hoja=p.hoja||'';SY.url=p.url||'';saveSY();G.busy=false;
+    if(!p.rev){if(S.cursos.length||S.perfil){SY.dirty=true;await push(true)}return}
+    if(p.rev===SY.rev){if(SY.dirty)await push();return}
+    if(!SY.dirty||!S.cursos.length)await loadRemote();else await conflict(p);
+    G.err=null;
   }catch(e){G.err=e;throw e}finally{G.busy=false;syncUI()}
 }
-async function gConnect(){
-  try{
-    await gToken();
-    try{const a=await gjson(DRV+'/about?fields=user(emailAddress)');SY.email=a.user.emailAddress;saveSY()}catch(e){}
-    await pull();G.err=null;toast('Conectado a Google como '+SY.email);
-  }catch(e){G.err=e;syncUI();toast(e.message)}
-}
-function gDisconnect(){
-  try{if(G.token&&window.google)google.accounts.oauth2.revoke(G.token,()=>{})}catch(e){}
-  G.token=null;SY={fid:null,remoteMod:null,dirty:SY.dirty,email:'',last:null};saveSY();syncUI();
-}
-const fdt=s=>{try{return new Date(s).toLocaleString('es-CO',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}catch(e){return s}};
+const fdt=s=>{try{return new Date(s).toLocaleString('es-CO',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}catch(e){return s||''}};
 function syncUI(){
   const s=$('#sync');if(!s)return;let t,bad=false;
-  if(!G.cid){t='Solo en este dispositivo';bad=true}
-  else if(G.busy)t='Sincronizando…';
-  else if(!tokOk()){t=SY.email?(SY.dirty?'Cambios sin subir · conectar':'Conectar con Drive'):'Conectar Google';bad=SY.dirty||!SY.email}
-  else if(G.err){t='Error de sincronización';bad=true}
+  if(!srvOk()){t='Solo en este dispositivo';bad=true}
+  else if(G.busy)t='Guardando en Sheets…';
+  else if(G.err){t=navigator.onLine===false?'Sin conexión · se guardará luego':'Error al sincronizar';bad=true}
   else if(SY.dirty)t='Cambios pendientes…';
   else t='Sincronizado'+(SY.last?' · '+new Date(SY.last).toLocaleTimeString('es-CO',{hour:'2-digit',minute:'2-digit'}):'');
-  s.classList.toggle('bad',bad);s.lastElementChild.textContent=t;s.title=G.err?G.err.message:(SY.email||'');
+  s.classList.toggle('bad',bad);s.lastElementChild.textContent=t;s.title=G.err?G.err.message:(SY.hoja?'Hoja: '+SY.hoja:'');
 }
 function applyState(d){
-  S=Object.assign({cfg:{semestre:'2026-2'},cursos:[],est:{},cd:{}},d);
+  S=Object.assign({cfg:{semestre:'2026-2'},cursos:[],est:{},cd:{},perfil:null},d);
   for(const c of S.cursos){const x=S.cd[c.id]=S.cd[c.id]||blankCd();x.ins=x.ins||[];x.acts=x.acts||[];x.notas=x.notas||{};x.ses=x.ses||[];x.asis=x.asis||{}}
+}
+/* ---------- perfil docente y membrete ---------- */
+const FACULTADES=['Facultad de Ingeniería','Facultad de Ciencias Exactas y Naturales','Facultad de Ciencias de la Salud','Facultad de Ciencias Sociales y Humanas','Facultad de Ciencias Jurídicas y Políticas','Facultad de Economía y Administración','Facultad de Educación'];
+const P=()=>S.perfil||{};
+function membrete(c){
+  const p=P();const r=[['UNIVERSIDAD SURCOLOMBIANA'],[[p.facultad,p.programa].filter(Boolean).join(' · ')||'—'],['Docente: '+(p.nombre||'—')]];
+  if(c)r.push([`${c.nombre}${c.codigo?' ('+c.codigo+')':''}${c.grupo?' · Grupo '+c.grupo:''} · Semestre ${S.cfg.semestre}`]);
+  else r.push(['Semestre '+S.cfg.semestre]);
+  return r;
+}
+function letterhead(){
+  const p=P();
+  $('#lhsub').textContent=[p.facultad,p.programa].filter(Boolean).join(' · ')||'Configura tu facultad y programa';
+  $('#lhdoc').innerHTML=p.nombre?`Docente: <b>${esc(p.nombre)}</b>`:'<b>Personaliza tu libro</b>';
+}
+function perfilM(first){
+  const p=P();
+  openM(`<h2>${first?'Bienvenido a tu libro de clase':'Perfil del docente'}</h2>${first?'<p class="muted" style="margin-top:0">Estos datos aparecen en el membrete de la app, en las hojas de Google Sheets y en los archivos de Excel que exportes.</p>':''}
+  <form id="fp"><label class="f">Nombre del docente (como quieres que aparezca)<input name="nombre" required value="${esc(p.nombre||'')}" placeholder="D. Sc. Nombre Apellido"></label>
+  <label class="f">Facultad<input name="facultad" list="dlfac" required value="${esc(p.facultad||'')}" placeholder="Facultad de Ingeniería"></label><datalist id="dlfac">${FACULTADES.map(f=>`<option value="${f}">`).join('')}</datalist>
+  <label class="f">Programa<input name="programa" required value="${esc(p.programa||'')}" placeholder="Programa de Ingeniería Agroindustrial"></label>
+  <label class="f">Correo institucional (opcional)<input name="correo" type="email" value="${esc(p.correo||'')}" placeholder="nombre@usco.edu.co"></label>
+  <div class="row end">${first?'':'<button type="button" class="btn" data-do="modal-close">Cancelar</button>'}<button class="btn pri">${first?'Comenzar':'Guardar'}</button></div></form>`);
 }
 
 /* ---------- cálculos ---------- */
@@ -166,7 +176,7 @@ function nav(){
   `<button data-do="go-est" class="${V.view==='est'?'on':''}">Estudiantes</button><button data-do="respaldo">Datos y respaldo</button>`;
 }
 function render(){
-  nav();const app=$('#app');
+  nav();letterhead();const app=$('#app');
   if(mode==='cargando'){app.innerHTML=`<div class="band"><div class="wrap empty"><h2>Abriendo tu libro de clase…</h2></div></div>`;return}
   if(V.view==='curso'&&!C(V.cid))V.view='inicio';
   if(V.view==='curso')app.innerHTML=vCurso();else if(V.view==='est')app.innerHTML=vEst();else app.innerHTML=vInicio();
@@ -176,7 +186,7 @@ function render(){
 
 /* ---------- inicio ---------- */
 function vInicio(){
-  const banner=!G.cid?`<div class="warnbox" style="color:var(--ink)">Tus datos están solo en este dispositivo. <button class="nm" data-do="respaldo" style="color:var(--ok)">Configura la conexión con Google</button> para respaldarlos en tu Drive, abrirlos desde otros equipos y leer Classroom.</div>`:(!SY.email?`<div class="warnbox" style="color:var(--ink)">Conecta tu cuenta de Google para guardar una copia en tu Drive y traer estudiantes y notas desde Classroom. <button class="btn sm pri" data-do="g-connect" style="margin-left:6px">Conectar Google</button></div>`:'');
+  const banner=!srvOk()?`<div class="warnbox" style="color:var(--ink)">Tus datos están solo en este dispositivo. <button class="nm" data-do="respaldo" style="color:var(--ok)">Conecta tu hoja de Google Sheets</button> para respaldarlos, abrirlos desde otros equipos y leer Classroom.</div>`:'';
   if(!S.cursos.length)return`<section class="band"><div class="wrap">${banner}<div class="panel empty"><h1>Tus cursos, notas y asistencia en un solo lugar</h1><p class="muted">Crea tus grupos, pega la lista de estudiantes desde Excel y empieza a registrar notas por cortes y asistencia. Los estudiantes que ven varios cursos contigo se reconocen automáticamente por código o correo.</p><div class="row" style="justify-content:center"><button class="btn pri" data-do="nuevo-curso">Crear mi primer curso</button><button class="btn" data-do="respaldo">Restaurar un respaldo</button><button class="btn" data-do="demo">Explorar con datos de ejemplo</button></div></div></div></section>`;
   const act=S.cursos.filter(c=>!c.arch);
   const uniq=new Set(),multi=new Set();const cnt={};
@@ -462,11 +472,11 @@ function applyCls(){
 const CL={courses:[],roster:null,work:null};
 const loadingM=t=>openM(`<h2>${esc(t)}</h2><p class="muted">Consultando Google Classroom…</p>`);
 function errM(e){
-  const hint=e.status===403?'<p class="small">Si el mensaje habla de permisos o de una app bloqueada, es probable que la administración de Google de la universidad restrinja el acceso de apps externas a Classroom. Mientras tanto puedes usar "Importar archivo de calificaciones".</p>':'';
+  const hint=e.code==='classroom'?'':'<p class="small">Si el mensaje habla de permisos, abre el script y ejecuta la función <b>autorizar</b> para aceptar los permisos de Classroom, y vuelve a implementar. Mientras tanto puedes usar "Importar notas de Classroom" con el archivo descargado.</p>';
   openM(`<h2>No se pudo consultar Classroom</h2><p class="lo">${esc(e.message)}</p>${hint}<div class="row end"><button class="btn" data-do="modal-close">Cerrar</button></div>`);
 }
 function tClass(c,cd){
-  if(!G.cid)return`<div class="panel empty"><h2>Conecta la app con Google</h2><p class="muted">Con la conexión puedes vincular este curso con su clase de Classroom, traer la lista de estudiantes y las tareas con sus calificaciones, sin descargar archivos.</p><button class="btn pri" data-do="respaldo">Configurar conexión</button><p class="note">Sin conexión, aún puedes <button class="nm small" data-do="cls-import" style="color:var(--ok)">importar el archivo de calificaciones</button> descargado de Classroom.</p></div>`;
+  if(!srvOk())return`<div class="panel empty"><h2>Conecta la app con tu hoja de Google</h2><p class="muted">Con la conexión puedes vincular este curso con su clase de Classroom, traer la lista de estudiantes y las tareas con sus calificaciones, sin descargar archivos.</p><button class="btn pri" data-do="respaldo">Conectar Google Sheets</button><p class="note">Sin conexión, aún puedes <button class="nm small" data-do="cls-import" style="color:var(--ok)">importar el archivo de calificaciones</button> descargado de Classroom.</p></div>`;
   const linked=c.gid?`<div class="row"><div><div class="small muted">Vinculado con</div><h3>${esc(c.gname||'Curso de Classroom')}</h3></div><span class="sp"></span>${c.classroom?`<a class="btn sm" href="${esc(c.classroom)}" target="_blank" rel="noopener">Abrir ↗</a>`:''}<button class="btn sm" data-do="cl-pick">Cambiar</button><button class="btn sm ghost dan" data-do="cl-unlink">Desvincular</button></div>`:`<div class="row"><p style="margin:0;flex:1 1 260px">Este curso aún no está vinculado con una clase de Classroom.</p><button class="btn pri" data-do="cl-pick">Elegir clase de Classroom</button></div>`;
   return`<div class="panel" style="margin-bottom:16px">${linked}</div>
   ${c.gid?`<div class="sgrid"><div class="panel"><h3 style="margin-bottom:6px">Estudiantes</h3><p class="small muted" style="margin:0 0 12px">Compara la lista de Classroom con la de este curso y agrega a quienes falten. Los estudiantes que ya tienes en otros cursos se reconocen por correo.${c.gsyncR?' Última vez: '+fdt(c.gsyncR)+'.':''}</p><button class="btn" data-do="cl-roster">Sincronizar estudiantes</button></div>
@@ -475,7 +485,7 @@ function tClass(c,cd){
 }
 async function clPick(){
   loadingM('Elegir clase de Classroom');
-  try{CL.courses=await gall(CLR+'/courses?teacherId=me&courseStates=ACTIVE','courses')}catch(e){return errM(e)}
+  try{CL.courses=(await srv('cursos')).cursos||[]}catch(e){return errM(e)}
   const c=C(V.cid);
   openM(`<h2>Elegir clase de Classroom</h2>${CL.courses.length?`<div class="lst">${CL.courses.map(k=>`<div><span style="flex:1 1 220px"><b>${esc(k.name)}</b><br><span class="small muted">${esc(k.section||'')}${k.room?' · '+esc(k.room):''}</span></span><button class="btn sm ${k.id===c.gid?'':'pri'}" data-do="cl-link" data-g="${k.id}">${k.id===c.gid?'Vinculado':'Vincular'}</button></div>`).join('')}</div>`:'<p class="muted">No encontré clases activas en las que seas profesor con esta cuenta.</p>'}<div class="row end" style="margin-top:14px"><button class="btn" data-do="modal-close">Cerrar</button></div>`);
 }
@@ -487,10 +497,7 @@ function matchG(p,pool){
   if(toks.length>=2){m=all.find(s=>{const n=norm(s.nombre);return toks.every(t=>n.includes(t))});if(m)return m}
   return null;
 }
-async function fetchRoster(c){
-  const st=await gall(`${CLR}/courses/${c.gid}/students`,'students');
-  return st.map(x=>({gid:x.userId,nombre:x.profile?.name?.fullName||'',correo:(x.profile?.emailAddress||'').toLowerCase()}));
-}
+async function fetchRoster(c){return (await srv('estudiantes',{curso:c.gid})).estudiantes||[]}
 async function clRoster(){
   const c=C(V.cid),cd=S.cd[c.id];loadingM('Sincronizar estudiantes');
   let ro;try{ro=await fetchRoster(c)}catch(e){return errM(e)}
@@ -511,7 +518,7 @@ const gDate=d=>d&&d.year?`${d.year}-${String(d.month).padStart(2,'0')}-${String(
 async function clWork(){
   const c=C(V.cid),cd=S.cd[c.id];loadingM('Traer tareas y notas');
   let cw,subs,ro;
-  try{[cw,subs,ro]=await Promise.all([gall(`${CLR}/courses/${c.gid}/courseWork`,'courseWork'),gall(`${CLR}/courses/${c.gid}/courseWork/-/studentSubmissions`,'studentSubmissions'),fetchRoster(c)])}catch(e){return errM(e)}
+  try{const j=await srv('tareas',{curso:c.gid});cw=j.tareas||[];subs=j.entregas||[];ro=j.estudiantes||[]}catch(e){return errM(e)}
   const pool=cd.ins.map(e=>S.est[e]);const map={};
   for(const p of ro){const m=matchG(p,pool);if(m){map[p.gid]=m.id;if(!m.gid)m.gid=p.gid}}
   const graded=cw.filter(w=>w.maxPoints>0).sort((a,b)=>gDate(a.dueDate).localeCompare(gDate(b.dueDate))||(a.creationTime||'').localeCompare(b.creationTime||''));
@@ -546,7 +553,7 @@ function clWorkApply(){
 
 /* ---------- exportar / respaldo ---------- */
 const safeSheet=s=>s.replace(/[\[\]:*?\/\\]/g,' ').slice(0,31);
-function sheetsCurso(wb,c,prefix){
+function tablasCurso(c){
   const cd=S.cd[c.id],W=pesos(c,cd),ins=insSorted(cd);const acts=[...cd.acts].sort((x,y)=>c.cortes.findIndex(k=>k.id===x.corte)-c.cortes.findIndex(k=>k.id===y.corte)||(x.fecha||'').localeCompare(y.fecha||''));
   const N=[['Código','Nombre','Correo',...acts.map(a=>`${a.nombre} (${(W[a.id]||0).toFixed(1)}%)`),...c.cortes.map(k=>`${k.nombre} (${k.peso}%)`),'Acumulado','Nota actual','Necesita','Fallas','% fallas']];
   for(const e of ins){const s=S.est[e],r=resumen(c,cd,e,W);const rd=v=>v==null?'':Math.round(v*100)/100;
@@ -554,14 +561,18 @@ function sheetsCurso(wb,c,prefix){
   const ses=[...cd.ses].sort((a,b)=>a.fecha.localeCompare(b.fecha));
   const A=[['Código','Nombre',...ses.map(s=>s.fecha+(s.tema?' '+s.tema:'')),'Fallas']];
   for(const e of ins){const s=S.est[e];A.push([s.codigo||'',s.nombre,...ses.map(x=>cd.asis[x.id]?.[e]||''),ses.filter(x=>cd.asis[x.id]?.[e]==='A').length])}
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(N),safeSheet((prefix||'')+'Notas'));
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(A),safeSheet((prefix||'')+'Asistencia'));
-  return N;
+  const M=membrete(c);return{N:[...M,[],...N],A:[...M,[],...A],enc:M.length};
+}
+function sheetsCurso(wb,c,prefix){
+  const t=tablasCurso(c);
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(t.N),safeSheet((prefix||'')+'Notas'));
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(t.A),safeSheet((prefix||'')+'Asistencia'));
+  return t.N;
 }
 function exportCurso(){
   const c=C(V.cid);if(!window.XLSX){toast('No se cargó la librería de Excel');return}
   const wb=XLSX.utils.book_new();const N=sheetsCurso(wb,c);
-  const cd=S.cd[c.id];XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['Actividad','Tipo','Corte','Peso en corte','% del final','Entrega','Enlace'],...cd.acts.map(a=>[a.nombre,a.tipo,c.cortes.find(k=>k.id===a.corte)?.nombre||'',a.peso,Math.round((pesos(c,cd)[a.id]||0)*10)/10,a.fecha,a.url])]),'Actividades');
+  const cd=S.cd[c.id];XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([...membrete(c),[],['Actividad','Tipo','Corte','Peso en corte','% del final','Entrega','Enlace'],...cd.acts.map(a=>[a.nombre,a.tipo,c.cortes.find(k=>k.id===a.corte)?.nombre||'',a.peso,Math.round((pesos(c,cd)[a.id]||0)*10)/10,a.fecha,a.url])]),'Actividades');
   const out=XLSX.write(wb,{bookType:'xlsx',type:'array'});
   dl(`${(c.corto||c.nombre).replace(/[^\wáéíóúñÁÉÍÓÚÑ -]/g,'')} G${c.grupo||''} ${S.cfg.semestre}.xlsx`.replace(/\s+/g,' '),new Blob([out]),N.map(r=>r.join('\t')).join('\n'));
 }
@@ -573,9 +584,12 @@ function exportTodo(){
 }
 function respaldoM(){
   openM(`<h2>Datos y respaldo</h2>
-  <div class="panel" style="margin-bottom:16px"><h3 style="margin-bottom:6px">Conexión con Google</h3>
-  ${G.cid?(SY.email?`<p class="small" style="margin:0 0 10px">Cuenta: <b>${esc(SY.email)}</b>. Tus datos se guardan en este dispositivo y en un espacio privado de tu Google Drive (no visible en tus carpetas ni para nadie más). ${SY.last?'Última sincronización: '+fdt(SY.last)+'.':''}</p><div class="row"><button class="btn sm pri" data-do="g-sync">Sincronizar ahora</button><button class="btn sm" data-do="g-disc">Desconectar</button></div>`:`<p class="small" style="margin:0 0 10px">Conecta tu cuenta (idealmente la institucional) para respaldar en tu Drive y leer Classroom.</p><button class="btn sm pri" data-do="g-connect">Conectar Google</button>`):`<p class="small" style="margin:0 0 10px">Falta el ID de cliente OAuth de Google. Créalo siguiendo la <a href="https://github.com/jaimebustos1982/LibroDeClase#configurar-google" target="_blank" rel="noopener">guía de configuración</a> y pégalo aquí.</p>`}
-  <form id="fcid" class="row" style="margin-top:12px"><label class="f" style="margin:0;flex:1 1 260px">ID de cliente OAuth<input name="cid" value="${esc(G.cid)}" placeholder="123456-abc.apps.googleusercontent.com" ${window.LC_CONFIG&&LC_CONFIG.clientId?'readonly':''}></label>${window.LC_CONFIG&&LC_CONFIG.clientId?'':'<button class="btn sm" style="align-self:flex-end">Guardar</button>'}</form></div>
+  <div class="panel" style="margin-bottom:16px"><div class="row"><h3>Perfil del docente</h3><span class="sp"></span><button class="btn sm" data-do="perfil">Editar</button></div><p class="small" style="margin:6px 0 0">${esc(P().nombre||'Sin configurar')}<br><span class="muted">${esc([P().facultad,P().programa].filter(Boolean).join(' · '))}</span></p></div>
+  <div class="panel" style="margin-bottom:16px"><h3 style="margin-bottom:6px">Hoja de Google Sheets</h3>
+  <p class="small" style="margin:0 0 10px">${srvOk()?`Conectada${SY.hoja?' a <b>'+esc(SY.hoja)+'</b>':''}. Cada cambio se guarda en este dispositivo y en tu hoja, que además muestra pestañas legibles de notas, asistencia y estudiantes.${SY.last?' Última sincronización: '+fdt(SY.last)+'.':''}`:`Crea una hoja de cálculo con el script del Libro de clase (ver la <a href="https://github.com/jaimebustos1982/librodeclase#conectar-con-google-sheets" target="_blank" rel="noopener">guía</a>) y pega aquí la URL de la aplicación web y tu clave docente.`}</p>
+  <form id="fsrv"><label class="f">URL de la aplicación web (termina en /exec)<input name="url" type="url" value="${esc(SRV.url)}" placeholder="https://script.google.com/macros/s/…/exec"></label><label class="f">Clave docente<input name="clave" type="password" autocomplete="current-password" value="${esc(SRV.clave)}"></label>
+  <div class="row"><button class="btn sm pri">${srvOk()?'Guardar y probar':'Conectar'}</button>${srvOk()?`<button type="button" class="btn sm" data-do="g-sync">Sincronizar ahora</button>${SY.url?`<a class="btn sm ghost" href="${esc(SY.url)}" target="_blank" rel="noopener">Abrir la hoja ↗</a>`:''}<button type="button" class="btn sm ghost dan" data-do="g-disc">Desconectar</button>`:''}</div></form>
+  <p class="note" style="margin-bottom:0">La clave se guarda solo en este dispositivo; no está en el código de la app.</p></div>
   <div class="panel" style="margin-bottom:16px"><h3 style="margin-bottom:6px">Instalar la app</h3>${matchMedia('(display-mode: standalone)').matches?'<p class="small" style="margin:0">Ya la estás usando como app instalada.</p>':`<p class="small" style="margin:0 0 10px">En Chrome o Edge (computador o Android): botón de abajo o menú ⋮ → Instalar. En iPhone/iPad (Safari): Compartir → Agregar a inicio.</p>${installEv?'<button class="btn sm pri" data-do="install">Instalar ahora</button>':''}`}</div>
   <form id="fg" class="row" style="margin-bottom:16px"><label class="f" style="margin:0;flex:1 1 200px">Semestre actual<input name="sem" value="${esc(S.cfg.semestre)}"></label><button class="btn" style="align-self:flex-end">Guardar</button></form>
   <div class="lst"><div><span style="flex:1 1 240px"><b>Exportar todo a Excel</b><br><span class="small muted">Una hoja de notas y una de asistencia por curso</span></span><button class="btn" data-do="export-todo">Descargar .xlsx</button></div>
@@ -585,7 +599,7 @@ function respaldoM(){
   <div><span style="flex:1 1 240px"><b>Borrar todo</b><br><span class="small muted">Elimina cursos, estudiantes, notas y asistencia</span></span><button class="btn dan" data-do="borrar-todo">Borrar todo</button></div></div>
   <div class="row end" style="margin-top:14px"><button class="btn" data-do="modal-close">Cerrar</button></div>`);
 }
-function replaceAll(d){applyState(d);mark()}
+function replaceAll(d){const pf=S.perfil;applyState(d);if(!S.perfil)S.perfil=pf;mark()}
 function demo(){
   const nombres=['Andrade Rojas Laura','Bermeo Silva Juan Pablo','Cabrera Ortiz Valentina','Calderón Perdomo Santiago','Cerquera Díaz Mariana','Charry Losada Daniela','Cuéllar Polanía Andrés','Díaz Trujillo Camila','Escobar Vargas Felipe','Falla Medina Isabela','Gómez Cuenca Sebastián','Guzmán Salas Natalia','Herrera Quintero Mateo','Lozano Artunduaga Sara','Manrique Ospina Tomás','Medina Rivera Paula','Molina Cortés Nicolás','Ortiz Ramírez Juliana','Perdomo Vanegas David','Polanía Suárez Sofía','Quintero Rojas Alejandro','Ramírez Cabrera Luisa','Rojas Bonilla Esteban','Salazar Murcia Gabriela','Sánchez Tovar Miguel','Silva Peña Valeria','Trujillo Castro Samuel','Vargas Hoyos Antonia','Vásquez León Julián','Zambrano Ruiz María José'];
   const est={};nombres.forEach((n,i)=>{const cod='2023'+String(1100100+i*37);est['e'+i]={id:'e'+i,nombre:n,codigo:cod,correo:'u'+cod+'@ejemplo.edu.co'}});
@@ -614,9 +628,9 @@ document.addEventListener('click',async ev=>{
   case'nuevo-curso':cursoM();break;
   case'respaldo':respaldoM();break;
   case'install':if(installEv){installEv.prompt();installEv=null;closeM()}break;
-  case'g-connect':closeM();render();await gConnect();render();break;
-  case'g-sync':if(!G.cid){respaldoM();break}if(!tokOk()){await gConnect();render();break}try{await pull();if(SY.dirty)await push(true);toast('Sincronizado')}catch(e){toast(e.message)}if($('#modal').hidden)render();else respaldoM();break;
-  case'g-disc':if(!(await ask('¿Desconectar Google en este dispositivo? Tus datos siguen aquí y en tu Drive.','Desconectar',false)))break;gDisconnect();respaldoM();break;
+  case'perfil':perfilM(false);break;
+  case'g-sync':if(!srvOk()){respaldoM();break}try{await pull();if(SY.dirty)await push(true);toast('Sincronizado con tu hoja')}catch(e){toast(e.message)}if($('#modal').hidden)render();else respaldoM();break;
+  case'g-disc':if(!(await ask('¿Desconectar la hoja de Google en este dispositivo? Tus datos siguen aquí y en la hoja.','Desconectar',false)))break;SRV.clave='';saveSRV();SY={rev:'',dirty:SY.dirty,last:null,hoja:'',url:''};saveSY();syncUI();respaldoM();render();break;
   case'cl-pick':clPick();break;
   case'cl-link':{c.gid=b.dataset.g;c.gname=CL.courses.find(x=>x.id===c.gid)?.name||'';const u=CL.courses.find(x=>x.id===c.gid)?.alternateLink;if(u)c.classroom=u;mark();closeM();render();toast('Curso vinculado con Classroom');break}
   case'cl-unlink':c.gid='';c.gname='';mark();render();break;
@@ -662,7 +676,10 @@ document.addEventListener('submit',ev=>{
     if(f.dataset.a)Object.assign(cd.acts.find(x=>x.id===f.dataset.a),o);else cd.acts.push({id:nid(),...o});mark('c_'+c.id);closeM();render()}
   else if(f.id==='fe'){const s=S.est[f.dataset.e],fd=new FormData(f);s.nombre=String(fd.get('nombre')).trim()||s.nombre;s.codigo=String(fd.get('codigo')).trim();s.correo=String(fd.get('correo')).trim().toLowerCase();s.obs=String(fd.get('obs')||'');mark('est');closeM();render();toast('Ficha guardada')}
   else if(f.id==='fne'){const fd=new FormData(f);const p={nombre:String(fd.get('nombre')).trim(),codigo:String(fd.get('codigo')).trim(),correo:String(fd.get('correo')).trim().toLowerCase()};let m=findEst(p);if(!m){m={id:nid(),...p};S.est[m.id]=m}const cd=S.cd[V.cid];if(!cd.ins.includes(m.id))cd.ins.push(m.id);mark('est','c_'+V.cid);closeM();render();toast('Estudiante agregado')}
-  else if(f.id==='fcid'){const v=String(new FormData(f).get('cid')||'').trim();G.cid=v;G.client=null;try{localStorage.setItem('lc_cid',v)}catch(e){}syncUI();respaldoM();toast(v?'ID de cliente guardado':'ID de cliente eliminado')}
+  else if(f.id==='fsrv'){const fd=new FormData(f);SRV.url=String(fd.get('url')||'').trim();SRV.clave=String(fd.get('clave')||'');saveSRV();syncUI();
+    if(!srvOk()){toast('Escribe la URL y la clave');return}
+    (async()=>{try{await pull();toast('Conectado a la hoja '+(SY.hoja||''));G.err=null}catch(e){toast(e.message)}respaldoM();render()})()}
+  else if(f.id==='fp'){const fd=new FormData(f);S.perfil={nombre:String(fd.get('nombre')).trim(),facultad:String(fd.get('facultad')).trim(),programa:String(fd.get('programa')).trim(),correo:String(fd.get('correo')||'').trim()};mark();closeM();render();toast('Perfil guardado')}
   else if(f.id==='fg'){S.cfg.semestre=new FormData(f).get('sem').trim()||S.cfg.semestre;mark('meta');closeM();render()}
 });
 document.addEventListener('input',ev=>{
@@ -692,16 +709,19 @@ document.addEventListener('keydown',ev=>{
   if(t.classList&&t.classList.contains('gi')&&['Enter','ArrowDown','ArrowUp'].includes(ev.key)){ev.preventDefault();const tr=t.closest('tr');const sib=ev.key==='ArrowUp'?tr.previousElementSibling:tr.nextElementSibling;t.dispatchEvent(new Event('change',{bubbles:true}));const n=sib&&sib.querySelector(`.gi[data-a="${t.dataset.a}"]`);const tgt=n||document.querySelector(`.gi[data-a="${t.dataset.a}"][data-e="${sib?.dataset.e}"]`);if(tgt){tgt.focus();tgt.select()}}
   if(ev.key==='Escape'&&!$('#dlg').hidden){$('#dn')?.click()}else if(ev.key==='Escape'&&!$('#modal').hidden){closeM();render()}
 });
-$('#modal').addEventListener('click',ev=>{if(ev.target.id==='modal'){closeM();render()}});
+$('#modal').addEventListener('click',ev=>{if(ev.target.id==='modal'&&!(document.getElementById('fp')&&!P().nombre)){closeM();render()}});
 
 /* ---------- arranque ---------- */
 let installEv=null;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installEv=e;const b=$('#inst');if(b)b.hidden=false});
 window.addEventListener('appinstalled',()=>{installEv=null;const b=$('#inst');if(b)b.hidden=true;toast('App instalada')});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&tokOk())pull().catch(()=>{})});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&srvOk()&&!G.busy)pull().catch(()=>{})});
+window.addEventListener('online',()=>{if(srvOk())pull().catch(()=>{})});
 function boot(){
   try{const d=JSON.parse(localStorage.getItem(LK)||'null');if(d&&Array.isArray(d.cursos))applyState(d)}catch(e){}
   mode='ok';render();syncUI();
+  if(srvOk())pull().catch(()=>{});
+  if(!P().nombre)perfilM(true);
   if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
   window.addEventListener('load',()=>syncUI());
 }

@@ -1,3 +1,4 @@
-// ID de cliente OAuth de Google (público, no es un secreto).
-// Si lo dejas vacío, puedes pegarlo dentro de la app en "Datos y respaldo".
-window.LC_CONFIG = { clientId: '' };
+// Configuración opcional del Libro de clase.
+// scriptUrl: URL /exec de tu aplicación web de Apps Script. Si la dejas vacía,
+// cada docente la pega en la app ("Datos y respaldo"). La clave docente NUNCA va aquí.
+window.LC_CONFIG = { scriptUrl: '' };
