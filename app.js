@@ -181,6 +181,7 @@ function render(){
   if(V.view==='curso'&&!C(V.cid))V.view='inicio';
   if(V.view==='curso')app.innerHTML=vCurso();else if(V.view==='est')app.innerHTML=vEst();else app.innerHTML=vInicio();
   if(V.view==='curso'&&V.tab==='stats')drawCharts();
+  if(V.view==='curso'&&V.tab==='clases')pintarThumbs();
   saveView();
 }
 
@@ -216,9 +217,9 @@ function vInicio(){
 /* ---------- curso ---------- */
 function vCurso(){
   const c=C(V.cid),cd=S.cd[c.id];
-  const T=[['notas','Notas'],['asistencia','Asistencia'],['actividades','Actividades'],['inscritos','Estudiantes'],['stats','Estadísticas'],['classroom','Classroom'],['ajustes','Ajustes']];
+  const T=[['notas','Notas'],['asistencia','Asistencia'],['actividades','Actividades'],['inscritos','Estudiantes'],['clases','Clases'],['stats','Estadísticas'],['classroom','Classroom'],['ajustes','Ajustes']];
   if(!T.some(t=>t[0]===V.tab))V.tab='notas';
-  const body={notas:tNotas,asistencia:tAsis,actividades:tActs,inscritos:tIns,stats:tStats,classroom:tClass,ajustes:tAjustes}[V.tab](c,cd);
+  const body={notas:tNotas,asistencia:tAsis,actividades:tActs,inscritos:tIns,stats:tStats,classroom:tClass,clases:tClases,ajustes:tAjustes}[V.tab](c,cd);
   return`<section class="chead" style="border-top:5px solid ${c.color}"><div class="wrap"><div class="row"><div><h1>${esc(c.nombre)}</h1><div class="muted" style="margin-top:4px">${[c.codigo&&'Código '+esc(c.codigo),c.grupo&&'Grupo '+esc(c.grupo),c.horario&&esc(c.horario),cd.ins.length+' estudiantes'].filter(Boolean).join(' · ')}${c.arch?' · archivado':''}</div></div><span class="sp"></span>${c.classroom?`<a class="btn sm" style="background:transparent;color:#fff;border-color:rgba(255,255,255,.3)" href="${esc(c.classroom)}" target="_blank" rel="noopener">Abrir en Classroom ↗</a>`:''}</div>
   <div class="tabs" role="tablist">${T.map(([k,l])=>`<button role="tab" data-do="tab" data-t="${k}" class="${V.tab===k?'on':''}">${l}</button>`).join('')}</div></div></section>
   <section class="band" style="padding-top:18px"><div class="wrap">${body}</div></section>`;
@@ -551,6 +552,303 @@ function clWorkApply(){
   c.gsyncW=new Date().toISOString();mark();closeM();V.tab='notas';render();toast(`${n} notas traídas de Classroom${na?' · '+na+' actividades nuevas':''}`);
 }
 
+/* ---------- Clases: grabación, adjuntos, transcripción y mapa conceptual ---------- */
+const SEG_MIN=10;                       // minutos por segmento de audio
+const REC={on:false,cid:null,kid:null,stream:null,rec:null,n:0,segT0:0,timer:null,rot:null,wake:null,ctx:null,an:null,raf:0,acum:0};
+let IA={gasto:null,tope:null,ia:null};
+const PUMP={busy:false,t:null,act:''};
+/* IndexedDB: cola de audio y miniaturas (solo en este dispositivo) */
+let _db=null;
+function idb(){return _db||(_db=new Promise((res,rej)=>{const r=indexedDB.open('lc_media',1);r.onupgradeneeded=()=>{r.result.createObjectStore('q',{keyPath:'id'});r.result.createObjectStore('th')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}))}
+async function idbDo(store,mode,fn){const d=await idb();return new Promise((res,rej)=>{const tx=d.transaction(store,mode);const st=tx.objectStore(store);const r=fn(st);tx.oncomplete=()=>res(r&&r.result);tx.onerror=()=>rej(tx.error)})}
+const qPut=it=>idbDo('q','readwrite',s=>s.put(it));
+const qAll=()=>idbDo('q','readonly',s=>s.getAll());
+const qDel=id=>idbDo('q','readwrite',s=>s.delete(id));
+const thPut=(k,v)=>idbDo('th','readwrite',s=>s.put(v,k)).catch(()=>{});
+const thGet=k=>idbDo('th','readonly',s=>s.get(k)).catch(()=>null);
+const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=()=>rej(r.error);r.readAsDataURL(blob)});
+const mmss=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0')};
+const usd=n=>n==null?'—':'USD '+n.toFixed(2).replace('.',',');
+function claseDe(cid,kid){const cd=S.cd[cid];return cd&&(cd.clases||[]).find(k=>k.id===kid)}
+function cursoNombre(c){return(c.corto||c.nombre)+(c.grupo?' G'+c.grupo:'')}
+
+/* --- grabación --- */
+function mimeAudio(){for(const t of['audio/webm;codecs=opus','audio/mp4','audio/webm','audio/ogg;codecs=opus'])if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(t))return t;return''}
+async function wakeOn(){try{if('wakeLock' in navigator)REC.wake=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{if(REC.on&&document.visibilityState==='visible')wakeOn()});
+window.addEventListener('beforeunload',e=>{if(REC.on){e.preventDefault();e.returnValue=''}});
+async function recStart(cid,kid){
+  if(REC.on){toast('Ya hay una grabación en curso');return}
+  if(!navigator.mediaDevices||!window.MediaRecorder){toast('Este navegador no permite grabar audio');return}
+  try{REC.stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:true}})}
+  catch(e){toast('No se pudo usar el micrófono: '+(e.message||e.name));return}
+  Object.assign(REC,{on:true,cid,kid,acum:0});
+  const k=claseDe(cid,kid);k.estado='grabando';REC.n=(k.segs||[]).reduce((m,s)=>Math.max(m,s.n),0);mark();
+  try{REC.ctx=new (window.AudioContext||window.webkitAudioContext)();REC.an=REC.ctx.createAnalyser();REC.an.fftSize=512;REC.ctx.createMediaStreamSource(REC.stream).connect(REC.an)}catch(e){REC.an=null}
+  await wakeOn();segStart();render();tick();
+}
+function segStart(){
+  const mt=mimeAudio();const r=new MediaRecorder(REC.stream,mt?{mimeType:mt,audioBitsPerSecond:24000}:{audioBitsPerSecond:24000});
+  const chunks=[];const n=++REC.n;const t0=Date.now();
+  r.ondataavailable=e=>{if(e.data&&e.data.size)chunks.push(e.data)};
+  r.onstop=async()=>{
+    const dur=(Date.now()-t0)/1000;const blob=new Blob(chunks,{type:(r.mimeType||mt||'audio/webm')});
+    const k=claseDe(r._cid,r._kid);
+    if(blob.size<2000||dur<3){if(r._next)segStart();return}
+    if(k){k.segs=k.segs||[];k.segs.push({n,dur:Math.round(dur),est:'cola'});mark()}
+    try{await qPut({id:r._kid+'-'+n,cid:r._cid,kid:r._kid,n,mime:blob.type,blob,dur})}catch(e){toast('No se pudo guardar el audio en el dispositivo')}
+    if(r._next)segStart();pump();rerenderClase();
+  };
+  r._cid=REC.cid;r._kid=REC.kid;r._next=false;
+  r.start(1000);REC.rec=r;REC.segT0=t0;
+  clearTimeout(REC.rot);REC.rot=setTimeout(()=>{if(REC.rec===r&&r.state==='recording'){r._next=true;r.stop()}},SEG_MIN*60000);
+}
+function recPause(){if(!REC.on||!REC.rec)return;clearTimeout(REC.rot);REC.acum+=(Date.now()-REC.segT0)/1000;const r=REC.rec;REC.rec=null;r._next=false;if(r.state!=='inactive')r.stop();render()}
+function recResume(){if(!REC.on||REC.rec)return;segStart();render()}
+function recStop(){
+  if(!REC.on)return;clearTimeout(REC.rot);const r=REC.rec;REC.rec=null;if(r){r._next=false;if(r.state!=='inactive')r.stop()}
+  try{REC.stream.getTracks().forEach(t=>t.stop())}catch(e){}try{REC.ctx&&REC.ctx.close()}catch(e){}try{REC.wake&&REC.wake.release()}catch(e){}
+  cancelAnimationFrame(REC.raf);clearInterval(REC.timer);
+  const k=claseDe(REC.cid,REC.kid);if(k&&k.estado==='grabando')k.estado='grabada';
+  Object.assign(REC,{on:false,stream:null,ctx:null,an:null,wake:null});mark();render();toast('Grabación terminada. La transcripción sigue en segundo plano.');
+}
+function tick(){
+  clearInterval(REC.timer);REC.timer=setInterval(()=>{const el=$('#rtime');if(!el||!REC.on)return;const k=claseDe(REC.cid,REC.kid);const prev=(k&&k.segs||[]).reduce((s,x)=>s+x.dur,0);el.textContent=mmss(prev+(REC.rec?(Date.now()-REC.segT0)/1000:0));const sg=$('#rseg');if(sg)sg.textContent=REC.rec?'Parte '+REC.n+' · se guarda cada '+SEG_MIN+' min':'En pausa'},500);
+  const buf=new Uint8Array(256);const lvl=()=>{const b=$('#rlvl');if(b&&REC.an&&REC.rec){REC.an.getByteTimeDomainData(buf);let m=0;for(const v of buf)m=Math.max(m,Math.abs(v-128));b.style.width=Math.min(100,m/90*100)+'%'}else if(b)b.style.width='0%';if(REC.on)REC.raf=requestAnimationFrame(lvl)};lvl();
+}
+
+/* --- cola: subir y transcribir --- */
+async function pump(){
+  if(PUMP.busy||!srvOk()||navigator.onLine===false)return;PUMP.busy=true;let fallo=false;
+  try{
+    for(const it of await qAll()){
+      const c=C(it.cid),k=claseDe(it.cid,it.kid);if(!c||!k){await qDel(it.id);continue}
+      const sg=(k.segs||[]).find(s=>s.n===it.n);if(sg&&sg.fileId){await qDel(it.id);continue}
+      if(sg){sg.est='subiendo';rerenderClase()}PUMP.act='Subiendo audio parte '+it.n;
+      try{const j=await srv('subir_segmento',{curso:cursoNombre(c),clase:k.fecha+' '+k.id,n:it.n,mime:it.mime,nombre:'parte-'+String(it.n).padStart(2,'0')+(it.mime.includes('mp4')?'.m4a':'.webm'),data:await b64(it.blob)},true);
+        if(sg){sg.fileId=j.fileId;sg.est='subido';delete sg.err}await qDel(it.id);mark()}
+      catch(e){if(sg){sg.est='error';sg.err=e.message}fallo=true;mark();break}
+    }
+    if(!fallo)for(const c of S.cursos)for(const k of (S.cd[c.id].clases||[]))for(const sg of (k.segs||[])){
+      if(!sg.fileId||sg.textoId||(sg.est==='error'&&sg.intentos>=3))continue;
+      sg.est='transcribiendo';PUMP.act='Transcribiendo parte '+sg.n;rerenderClase();
+      try{const j=await srv('transcribir',{fileId:sg.fileId,n:sg.n},true);sg.textoId=j.textoId;sg.prev=String(j.texto||'').slice(0,240);sg.est='transcrito';delete sg.err;k.costo=(k.costo||0)+(j.costo||0);IA.gasto=j.gastoMes;mark()}
+      catch(e){sg.est='error';sg.err=e.message;sg.intentos=(sg.intentos||0)+1;fallo=true;mark();if(/tope|GEMINI_API_KEY/.test(e.message))break}
+    }
+  }finally{PUMP.busy=false;PUMP.act='';rerenderClase()}
+  clearTimeout(PUMP.t);if(fallo)PUMP.t=setTimeout(pump,30000);
+}
+window.addEventListener('online',()=>pump());
+function rerenderClase(){if(V.view==='curso'&&V.tab==='clases'&&$('#modal').hidden&&!document.activeElement?.closest?.('.cl-edit'))render()}
+
+/* --- adjuntos (fotos del tablero, diapositivas, PDF) --- */
+async function comprimir(file,max,q){
+  const url=URL.createObjectURL(file);try{const im=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=url});
+  const s=Math.min(1,max/Math.max(im.width,im.height));const cv=document.createElement('canvas');cv.width=Math.round(im.width*s);cv.height=Math.round(im.height*s);cv.getContext('2d').drawImage(im,0,0,cv.width,cv.height);
+  return await new Promise(r=>cv.toBlob(r,'image/jpeg',q))}finally{URL.revokeObjectURL(url)}
+}
+async function adjuntar(cid,kid,files){
+  const c=C(cid),k=claseDe(cid,kid);if(!srvOk()){toast('Conecta tu hoja de Google para subir fotos');return}
+  k.adj=k.adj||[];let n=0;
+  for(const f of files){
+    try{
+      let blob=f,mime=f.type||'application/octet-stream';
+      if(/^image\//.test(mime)){blob=await comprimir(f,1800,.82);mime='image/jpeg'}
+      else if(mime!=='application/pdf'){toast(f.name+': solo imágenes o PDF');continue}
+      if(blob.size>15*1024*1024){toast(f.name+' supera 15 MB');continue}
+      toast('Subiendo '+(f.name||'imagen')+'…');
+      const j=await srv('subir_adjunto',{curso:cursoNombre(c),clase:k.fecha+' '+k.id,mime,nombre:(f.name||'foto.jpg').replace(/\.[^.]+$/,'')+(mime==='image/jpeg'?'.jpg':'.pdf'),data:await b64(blob)},true);
+      k.adj.push({fileId:j.fileId,nombre:f.name||'foto',mime,usar:true});n++;
+      if(mime==='image/jpeg'){const th=await comprimir(blob,220,.6);const r=new FileReader();r.onload=()=>{thPut(j.fileId,r.result);rerenderClase()};r.readAsDataURL(th)}
+      mark();
+    }catch(e){toast('No se pudo subir '+(f.name||'el archivo')+': '+e.message)}
+  }
+  if(n)toast(n+' archivo(s) agregados');render();
+}
+async function pintarThumbs(){for(const el of document.querySelectorAll('[data-th]')){const d=await thGet(el.dataset.th);if(d)el.style.backgroundImage=`url(${d})`}}
+
+/* --- resumen con IA --- */
+async function generarResumen(cid,kid){
+  const c=C(cid),k=claseDe(cid,kid),p=P();
+  const pend=(k.segs||[]).filter(s=>!s.textoId);
+  if(pend.length&&!(await ask(`${pend.length} parte(s) del audio aún no están transcritas${pend.some(s=>s.est==='error')?' (alguna con error)':''}. ¿Generar el resumen sin ellas?`,'Generar igual',false)))return;
+  const textos=(k.segs||[]).filter(s=>s.textoId).sort((a,b)=>a.n-b.n).map(s=>s.textoId);
+  const adj=(k.adj||[]).filter(a=>a.usar!==false).map(a=>a.fileId);
+  if(!textos.length&&!adj.length){toast('Graba la clase o agrega fotos primero');return}
+  openM(`<h2>Preparando la síntesis</h2><p class="muted">Leyendo ${textos.length} parte(s) de la transcripción y ${adj.length} adjunto(s). Puede tardar uno o dos minutos.</p><div class="cl-bar"><i></i></div>`);
+  try{
+    const j=await srv('resumir',{textos,adjuntos:adj,curso:c.nombre,tema:k.tema||'',docente:p.nombre||'',programa:[p.programa,'Universidad Surcolombiana'].filter(Boolean).join(', ')},true);
+    k.res=normRes(j.resumen);k.revisado=false;k.costo=(k.costo||0)+(j.costo||0);IA.gasto=j.gastoMes;if(!k.tema&&k.res.titulo)k.tema=k.res.titulo;k.estado='resumen';mark();closeM();render();toast('Síntesis lista. Revísala antes de publicarla.');
+  }catch(e){closeM();toast('No se pudo generar: '+e.message)}
+}
+function normRes(r){
+  r=r||{};const m=r.mapa||{};
+  return{titulo:r.titulo||'',resumen:r.resumen||'',mapa:{nodos:(m.nodos||[]).filter(n=>n&&n.id&&n.texto),enlaces:(m.enlaces||[]).filter(e=>e&&e.de&&e.a)},secciones:r.secciones||[],ecuaciones:r.ecuaciones||[],terminos:r.terminos||[],preguntas:r.preguntas||[],anuncios:r.anuncios||[],dudas:r.dudas||[]};
+}
+
+/* --- mapa conceptual (SVG) --- */
+function wrapTxt(t,max){const w=String(t).split(/\s+/);const L=[];let cur='';for(const x of w){if((cur+' '+x).trim().length>max&&cur){L.push(cur);cur=x}else cur=(cur+' '+x).trim()}if(cur)L.push(cur);return L.slice(0,4)}
+function mapaLayout(m){
+  const N=new Map();(m.nodos||[]).forEach(n=>N.set(n.id,{...n,kids:[],lines:wrapTxt(n.texto,n.tipo==='central'?18:20)}));
+  if(!N.size)return null;
+  const root=[...N.values()].find(n=>n.tipo==='central')||[...N.values()][0];root.tipo='central';
+  const out={};(m.enlaces||[]).forEach(e=>{(out[e.de]=out[e.de]||[]).push(e)});
+  const seen=new Set([root.id]),q=[root],cross=[];
+  while(q.length){const n=q.shift();for(const e of out[n.id]||[]){const t=N.get(e.a);if(!t)continue;if(!seen.has(t.id)){seen.add(t.id);t.lab=e.etiqueta;n.kids.push(t);q.push(t)}else if(t!==n)cross.push(e)}}
+  for(const n of N.values())if(!seen.has(n.id)){seen.add(n.id);n.lab='';root.kids.push(n)}
+  const BW=200,LH=17,PAD=14,GAP=14,COL=BW+150;let cur=20,maxD=0;
+  const place=(n,d)=>{n.d=d;maxD=Math.max(maxD,d);n.h=n.lines.length*LH+PAD*2-4;n.x=20+d*COL;
+    if(!n.kids.length){n.y=cur+n.h/2;cur+=n.h+GAP}else{n.kids.forEach(k=>place(k,d+1));const a=n.kids[0].y,b=n.kids[n.kids.length-1].y;n.y=(a+b)/2;if(n.y-n.h/2<20)n.y=20+n.h/2}};
+  place(root,0);
+  return{N,root,cross,W:20+(maxD)*COL+BW+20,H:Math.max(cur,root.y+root.h/2+20)+10,BW,LH,PAD};
+}
+function mapaSVG(m,opts={}){
+  const L=mapaLayout(m);if(!L)return'<p class="muted">El mapa no tiene conceptos.</p>';
+  const{N,cross,W,H,BW,LH,PAD}=L;const F='Arial,Helvetica,sans-serif';
+  const col={central:['#6D1B2B','#6D1B2B','#fff'],concepto:['#ffffff','#6D1B2B','#2A2521'],detalle:['#F3EEE3','#B9862E','#2A2521']};
+  let edges='',labels='',boxes='';
+  const lab=(x,y,t)=>{if(!t)return'';const ls=wrapTxt(t,18);return ls.map((l,i)=>`<text x="${x}" y="${y+(i-(ls.length-1)/2)*13+4}" text-anchor="middle" font-size="11.5" font-style="italic" fill="#71695E" stroke="#fff" stroke-width="4" paint-order="stroke" font-family="${F}">${esc(l)}</text>`).join('')};
+  for(const n of N.values())for(const k of n.kids){const x1=n.x+BW,y1=n.y,x2=k.x,y2=k.y;edges+=`<path d="M${x1} ${y1} C${x1+70} ${y1},${x2-70} ${y2},${x2} ${y2}" fill="none" stroke="#B9862E" stroke-width="1.8" marker-end="url(#ar)"/>`;labels+=lab((x1+x2)/2,(y1+y2)/2,k.lab)}
+  for(const e of cross){const a=N.get(e.de),b=N.get(e.a);if(!a||!b)continue;const x1=a.x+BW/2,y1=a.y+(b.y>a.y?a.h/2:-a.h/2),x2=b.x+BW/2,y2=b.y+(b.y>a.y?-b.h/2:b.h/2);edges+=`<path d="M${x1} ${y1} C${x1} ${(y1+y2)/2},${x2} ${(y1+y2)/2},${x2} ${y2}" fill="none" stroke="#6D1B2B" stroke-width="1.3" stroke-dasharray="5 4" marker-end="url(#ar2)"/>`;labels+=lab((x1+x2)/2,(y1+y2)/2,e.etiqueta)}
+  for(const n of N.values()){const[f,s,t]=col[n.tipo]||col.concepto;const y0=n.y-n.h/2;
+    boxes+=`<g><rect x="${n.x}" y="${y0}" width="${BW}" height="${n.h}" rx="${n.tipo==='central'?14:9}" fill="${f}" stroke="${s}" stroke-width="${n.tipo==='detalle'?1.2:2}"/>${n.lines.map((l,i)=>`<text x="${n.x+BW/2}" y="${y0+PAD+12+i*LH}" text-anchor="middle" font-size="${n.tipo==='central'?15:13.5}" font-weight="${n.tipo==='detalle'?400:700}" fill="${t}" font-family="${F}">${esc(l)}</text>`).join('')}</g>`}
+  return`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${opts.fit?'100%':W}" ${opts.fit?'':`height="${H}"`} role="img" aria-label="Mapa conceptual"><defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#B9862E"/></marker><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6D1B2B"/></marker></defs><rect width="${W}" height="${H}" fill="#fff"/>${edges}${labels}${boxes}</svg>`;
+}
+async function mapaPNG(m){
+  const svg=mapaSVG(m);const L=mapaLayout(m);if(!L)return null;const sc=Math.min(2,2400/L.W);
+  const url='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+  const im=await new Promise((res,rej)=>{const i=new Image();i.onload=()=>res(i);i.onerror=rej;i.src=url});
+  const cv=document.createElement('canvas');cv.width=Math.round(L.W*sc);cv.height=Math.round(L.H*sc);const g=cv.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,cv.width,cv.height);g.drawImage(im,0,0,cv.width,cv.height);
+  return cv.toDataURL('image/png').split(',')[1];
+}
+
+/* --- vistas --- */
+const CLASE_ACC=new Set(['cl-open','cl-back','rec-start','rec-pause','rec-resume','rec-stop','cl-retry','adj-tog','cl-gen','cl-editres','cl-ok','cl-png','cl-copy','cl-trans','cl-copytxt','cl-del','en-add','en-del','ee-add','ee-del','map-fit']);
+const EST_CL={nueva:['Nueva',''],grabando:['Grabando','r'],grabada:['Grabada',''],resumen:['Síntesis por revisar','w'],publicada:['Publicada','']};
+function tClases(c,cd){
+  cd.clases=cd.clases||[];
+  if(V.clase&&claseDe(c.id,V.clase))return vClase(c,cd,claseDe(c.id,V.clase));
+  const ks=[...cd.clases].sort((a,b)=>b.fecha.localeCompare(a.fecha)||b.id.localeCompare(a.id));
+  const ia=IA.gasto!=null?`<span class="small muted">Gasto de IA este mes: ${usd(IA.gasto)} de ${usd(IA.tope)}</span>`:'';
+  return`${srvOk()?'':`<div class="warnbox">Para grabar y generar síntesis necesitas conectar tu hoja de Google (Datos y respaldo). <button class="nm" data-do="respaldo" style="color:var(--ok)">Conectar</button></div>`}
+  <div class="panel" style="margin-bottom:16px"><form id="fkn" class="row"><label class="f" style="margin:0;flex:0 1 170px">Fecha<input type="date" name="fecha" value="${today()}"></label><label class="f" style="margin:0;flex:1 1 240px">Tema (opcional)<input name="tema" placeholder="p. ej. Balance de energía en evaporadores"></label><button class="btn pri" style="align-self:flex-end">Nueva clase</button></form>
+  <p class="note" style="margin-bottom:0">Graba la clase desde aquí, agrega fotos del tablero o tus diapositivas, y la app arma el mapa conceptual y la síntesis para tus estudiantes. ${ia}</p></div>
+  ${ks.length?`<div class="cards">${ks.map(k=>{const d=(k.segs||[]).reduce((s,x)=>s+x.dur,0);const e=EST_CL[k.estado]||EST_CL.nueva;return`<article class="card"><div class="ch" style="--c:${c.color}"><div class="small muted">${esc(fdate(k.fecha))}</div><h3>${esc(k.tema||k.res?.titulo||'Clase sin tema')}</h3></div><div class="cb"><span class="tag ${e[1]}">${e[0]}</span> <span class="small muted">${d?mmss(d)+' de audio · ':''}${(k.adj||[]).length} adjunto(s)</span></div><div class="cf"><button class="btn sm pri" data-do="cl-open" data-k="${k.id}">Abrir</button>${k.url?`<a class="btn sm ghost" href="${esc(k.url)}" target="_blank" rel="noopener">Ver síntesis ↗</a>`:''}</div></article>`}).join('')}</div>`:`<p class="muted">Aún no hay clases registradas en este curso.</p>`}`;
+}
+const fdate=s=>{try{return new Date(s+'T12:00').toLocaleDateString('es-CO',{weekday:'long',day:'numeric',month:'long'})}catch(e){return s}};
+function vClase(c,cd,k){
+  const segs=[...(k.segs||[])].sort((a,b)=>a.n-b.n);const dur=segs.reduce((s,x)=>s+x.dur,0);const aqui=REC.on&&REC.kid===k.id;
+  const ESG={cola:'en espera de conexión',subiendo:'subiendo…',subido:'en cola para transcribir',transcribiendo:'transcribiendo…',transcrito:'transcrita ✓',error:'error'};
+  const rec=aqui?`<div class="rec on"><div class="rt"><span class="dotrec"></span><b id="rtime">0:00</b></div><div class="lvl"><i id="rlvl"></i></div><div class="small" id="rseg"></div>
+    <div class="row" style="justify-content:center;margin-top:10px">${REC.rec?'<button class="btn" data-do="rec-pause">Pausar</button>':'<button class="btn pri" data-do="rec-resume">Reanudar</button>'}<button class="btn dan" data-do="rec-stop">Terminar clase</button></div>
+    <p class="note" style="text-align:center">Deja la app abierta y el dispositivo cerca de ti. La pantalla se mantiene encendida; si sales de la app, la grabación puede detenerse.</p></div>`
+    :`<div class="rec"><button class="recbtn" data-do="rec-start" ${REC.on||!srvOk()?'disabled':''} aria-label="Grabar clase"><span></span></button><div><b>${segs.length?'Continuar grabación':'Grabar la clase'}</b><div class="small muted">${REC.on?'Hay otra grabación en curso.':segs.length?mmss(dur)+' grabados en '+segs.length+' parte(s).':'Se guarda en partes de '+SEG_MIN+' minutos para no perder nada si se corta.'}</div></div></div>`;
+  const segl=segs.length?`<div class="lst" style="margin-top:8px">${segs.map(s=>`<div><span style="flex:1 1 200px"><b>Parte ${s.n}</b> <span class="small muted">· ${mmss(s.dur)} · ${ESG[s.est]||s.est}</span>${s.err?`<br><span class="small lo">${esc(s.err)}</span>`:''}${s.prev?`<br><span class="small muted">“${esc(s.prev.slice(0,140))}…”</span>`:''}</span>${s.est==='error'?`<button class="btn sm" data-do="cl-retry" data-k="${k.id}">Reintentar</button>`:''}</div>`).join('')}</div>`:'';
+  const adj=(k.adj||[]);
+  const res=k.res;
+  return`<div class="row" style="margin-bottom:12px"><button class="btn sm ghost" data-do="cl-back">← Clases</button><span class="sp"></span>${k.costo?`<span class="small muted">Costo de IA de esta clase: ${usd(k.costo)}</span>`:''}</div>
+  <form id="fkt" class="row cl-edit" style="margin-bottom:14px" data-k="${k.id}"><label class="f" style="margin:0;flex:0 1 170px">Fecha<input type="date" name="fecha" value="${esc(k.fecha)}"></label><label class="f" style="margin:0;flex:1 1 260px">Tema<input name="tema" value="${esc(k.tema||'')}" placeholder="Tema de la clase"></label><button class="btn sm" style="align-self:flex-end">Guardar</button></form>
+  <div class="sgrid">
+   <div class="panel"><h3 style="margin-bottom:10px">1. Audio de la clase</h3>${rec}${segl}${PUMP.act?`<p class="small muted">${esc(PUMP.act)}…</p>`:''}</div>
+   <div class="panel"><h3 style="margin-bottom:10px">2. Tablero y diapositivas</h3>
+    <label class="btn" style="cursor:pointer">Tomar foto o subir archivo<input type="file" id="kfile" data-k="${k.id}" accept="image/*,application/pdf" multiple hidden></label>
+    ${adj.length?`<div class="thumbs">${adj.map((a,i)=>`<div class="th ${a.usar===false?'off':''}" ${a.mime==='image/jpeg'?`data-th="${a.fileId}"`:''}><span>${a.mime==='application/pdf'?'PDF':''}</span><small>${esc(a.nombre.slice(0,22))}</small><button class="nm small" data-do="adj-tog" data-k="${k.id}" data-i="${i}">${a.usar===false?'Usar':'No usar'}</button></div>`).join('')}</div>`:'<p class="small muted">Fotos del tablero, de tus apuntes o tus diapositivas en PDF. La IA las lee junto con el audio.</p>'}
+   </div></div>
+  <div class="panel" style="margin-top:16px"><div class="row"><h3>3. Mapa conceptual y síntesis</h3><span class="sp"></span><button class="btn ${res?'':'pri'}" data-do="cl-gen" data-k="${k.id}" ${srvOk()&&!REC.on?'':'disabled'}>${res?'Volver a generar':'Generar mapa y síntesis'}</button></div>
+   ${res?vRes(k,res):'<p class="small muted" style="margin-bottom:0">Cuando termines de grabar y agregar fotos, genera la síntesis. Podrás revisarla y corregirla antes de publicarla.</p>'}</div>
+  ${res?vPub(c,k):''}
+  <div class="row" style="margin-top:16px"><button class="btn sm ghost" data-do="cl-trans" data-k="${k.id}" ${segs.some(s=>s.textoId)?'':'disabled'}>Ver transcripción</button><span class="sp"></span><button class="btn sm ghost dan" data-do="cl-del" data-k="${k.id}">Eliminar clase</button></div>`;
+}
+function vRes(k,r){
+  const li=a=>a.map(x=>`<li>${esc(x)}</li>`).join('');
+  return`<div class="row" style="margin:6px 0 10px"><span class="tag ${k.revisado?'':'w'}">${k.revisado?'Revisada':'Por revisar'}</span><span class="sp"></span><button class="btn sm" data-do="cl-editres" data-k="${k.id}">Editar</button><button class="btn sm" data-do="map-fit">Ajustar al ancho</button><button class="btn sm" data-do="cl-png" data-k="${k.id}">Descargar mapa</button>${k.revisado?'':`<button class="btn sm pri" data-do="cl-ok" data-k="${k.id}">Marcar como revisada</button>`}</div>
+  <h2 style="margin:4px 0 8px">${esc(r.titulo)}</h2><p style="margin-top:0">${esc(r.resumen)}</p>
+  <div class="mapbox scroll">${mapaSVG(r.mapa)}</div>
+  <div class="sgrid" style="margin-top:14px"><div>${r.secciones.map(s=>`<h3 style="margin:10px 0 4px">${esc(s.titulo)}</h3><ul class="ul">${li(s.puntos||[])}</ul>`).join('')}</div>
+  <div>${r.ecuaciones.length?`<h3 style="margin:10px 0 4px">Ecuaciones</h3><ul class="ul">${r.ecuaciones.map(e=>`<li><b>${esc(e.expresion)}</b> — ${esc(e.descripcion)}</li>`).join('')}</ul>`:''}
+  ${r.terminos.length?`<h3 style="margin:10px 0 4px">Términos clave</h3><ul class="ul">${r.terminos.map(e=>`<li><b>${esc(e.termino)}:</b> ${esc(e.definicion)}</li>`).join('')}</ul>`:''}
+  ${r.anuncios.length?`<h3 style="margin:10px 0 4px">Avisos y tareas</h3><ul class="ul">${li(r.anuncios)}</ul>`:''}
+  ${r.preguntas.length?`<h3 style="margin:10px 0 4px">Preguntas de repaso</h3><ol class="ul">${li(r.preguntas)}</ol>`:''}
+  ${r.dudas.length?`<div class="warnbox" style="margin-top:12px"><b>Solo para ti · dudas de los estudiantes:</b><ul class="ul">${li(r.dudas)}</ul></div>`:''}</div></div>`;
+}
+function vPub(c,k){
+  return`<div class="panel" style="margin-top:16px"><h3 style="margin-bottom:8px">4. Compartir con los estudiantes</h3>
+  ${k.url?`<p style="margin-top:0">Publicada el ${esc(fdt(k.pub))} como Google Doc. <a href="${esc(k.url)}" target="_blank" rel="noopener">Abrir ↗</a> <button class="nm" data-do="cl-copy" data-k="${k.id}" style="color:var(--ok)">Copiar enlace</button></p>`:''}
+  ${k.revisado?'':'<div class="warnbox">Revisa la síntesis antes de publicarla: la IA puede equivocarse en valores, ecuaciones o nombres.</div>'}
+  <form id="fpub" data-k="${k.id}"><label class="row small" style="gap:8px;cursor:pointer;margin-bottom:8px"><input type="checkbox" name="usco" checked style="width:20px;min-height:20px"> Solo cuentas de la universidad pueden abrirla</label>
+  <label class="row small" style="gap:8px;cursor:pointer;margin-bottom:8px"><input type="checkbox" name="fotos" ${(k.adj||[]).some(a=>a.mime==='image/jpeg')?'checked':''} style="width:20px;min-height:20px"> Incluir las fotos del tablero</label>
+  ${c.gid?`<label class="row small" style="gap:8px;cursor:pointer;margin-bottom:12px"><input type="checkbox" name="cls" checked style="width:20px;min-height:20px"> Publicar un anuncio en Classroom (${esc(c.gname||'clase vinculada')})</label>`:'<p class="small muted">Vincula el curso con Classroom (pestaña Classroom) para publicar el anuncio automáticamente.</p>'}
+  <button class="btn pri" ${k.revisado?'':'disabled'}>${k.url?'Actualizar publicación':'Publicar como Google Doc'}</button></form></div>`;
+}
+function editResM(k){
+  const r=k.res,m=r.mapa;
+  const opt=sel=>m.nodos.map(n=>`<option value="${esc(n.id)}" ${n.id===sel?'selected':''}>${esc(n.texto.slice(0,40))}</option>`).join('');
+  openM(`<h2>Editar síntesis</h2><form id="fres" data-k="${k.id}">
+  <label class="f">Título<input name="titulo" value="${esc(r.titulo)}"></label>
+  <label class="f">Resumen<textarea name="resumen" style="min-height:110px">${esc(r.resumen)}</textarea></label>
+  <h3 style="margin:14px 0 6px">Conceptos del mapa</h3><div id="enodos">${m.nodos.map(n=>`<div class="row en" data-id="${esc(n.id)}" style="margin-bottom:6px"><input name="nt" value="${esc(n.texto)}" style="flex:1 1 200px"><select name="np" style="flex:0 0 130px">${['central','concepto','detalle'].map(t=>`<option ${t===n.tipo?'selected':''}>${t}</option>`).join('')}</select><button type="button" class="btn sm ghost dan" data-do="en-del">✕</button></div>`).join('')}</div>
+  <button type="button" class="btn sm" data-do="en-add">+ Concepto</button>
+  <h3 style="margin:14px 0 6px">Relaciones</h3><div id="eenl">${m.enlaces.map(e=>`<div class="row ee" style="margin-bottom:6px"><select name="ed" style="flex:1 1 140px">${opt(e.de)}</select><input name="el" value="${esc(e.etiqueta)}" style="flex:1 1 120px" placeholder="se relaciona con"><select name="ea" style="flex:1 1 140px">${opt(e.a)}</select><button type="button" class="btn sm ghost dan" data-do="ee-del">✕</button></div>`).join('')}</div>
+  <button type="button" class="btn sm" data-do="ee-add">+ Relación</button>
+  <label class="f" style="margin-top:14px">Secciones (una línea "## Título" y debajo "- punto")<textarea name="secciones" style="min-height:160px">${esc(r.secciones.map(s=>'## '+s.titulo+'\n'+(s.puntos||[]).map(p=>'- '+p).join('\n')).join('\n\n'))}</textarea></label>
+  <label class="f">Ecuaciones (expresión | descripción, una por línea)<textarea name="ecuaciones">${esc(r.ecuaciones.map(e=>e.expresion+' | '+e.descripcion).join('\n'))}</textarea></label>
+  <label class="f">Términos (término | definición)<textarea name="terminos">${esc(r.terminos.map(e=>e.termino+' | '+e.definicion).join('\n'))}</textarea></label>
+  <label class="f">Avisos y tareas (una por línea)<textarea name="anuncios" style="min-height:70px">${esc(r.anuncios.join('\n'))}</textarea></label>
+  <label class="f">Preguntas de repaso (una por línea)<textarea name="preguntas" style="min-height:90px">${esc(r.preguntas.join('\n'))}</textarea></label>
+  <div class="row end"><button type="button" class="btn" data-do="modal-close">Cancelar</button><button class="btn pri">Guardar cambios</button></div></form>`,true);
+}
+function leerResForm(f,k){
+  const fd=new FormData(f),g=n=>String(fd.get(n)||'').trim(),lines=n=>g(n).split('\n').map(x=>x.trim()).filter(Boolean);
+  const nodos=[...f.querySelectorAll('.en')].map(r=>({id:r.dataset.id,texto:r.querySelector('[name=nt]').value.trim(),tipo:r.querySelector('[name=np]').value})).filter(n=>n.texto);
+  const ids=new Set(nodos.map(n=>n.id));
+  const enlaces=[...f.querySelectorAll('.ee')].map(r=>({de:r.querySelector('[name=ed]').value,a:r.querySelector('[name=ea]').value,etiqueta:r.querySelector('[name=el]').value.trim()})).filter(e=>ids.has(e.de)&&ids.has(e.a)&&e.de!==e.a);
+  const secs=[];for(const l of g('secciones').split('\n')){const t=l.trim();if(!t)continue;if(t.startsWith('#'))secs.push({titulo:t.replace(/^#+\s*/,''),puntos:[]});else{if(!secs.length)secs.push({titulo:'Desarrollo',puntos:[]});secs[secs.length-1].puntos.push(t.replace(/^[-•*]\s*/,''))}}
+  const pares=(n,a,b)=>lines(n).map(l=>{const i=l.indexOf('|');return i<0?{[a]:l,[b]:''}:{[a]:l.slice(0,i).trim(),[b]:l.slice(i+1).trim()}});
+  k.res={...k.res,titulo:g('titulo'),resumen:g('resumen'),mapa:{nodos,enlaces},secciones:secs,ecuaciones:pares('ecuaciones','expresion','descripcion'),terminos:pares('terminos','termino','definicion'),anuncios:lines('anuncios'),preguntas:lines('preguntas')};
+}
+async function publicar(c,k,f){
+  const fd=new FormData(f);const p=P();
+  openM(`<h2>Publicando…</h2><p class="muted">Creando el Google Doc${fd.get('cls')?' y el anuncio en Classroom':''}.</p><div class="cl-bar"><i></i></div>`);
+  try{
+    const png=await mapaPNG(k.res.mapa).catch(()=>null);
+    const j=await srv('publicar',{resumen:k.res,png,docId:k.docId||'',curso:cursoNombre(c),grupo:c.grupo||'',fecha:k.fecha,docente:p.nombre||'',facultad:p.facultad||'',programa:p.programa||'',soloUsco:!!fd.get('usco'),fotos:fd.get('fotos')?(k.adj||[]).filter(a=>a.mime==='image/jpeg'&&a.usar!==false).map(a=>a.fileId):[],classroom:fd.get('cls')&&c.gid?{curso:c.gid,texto:`Síntesis de la clase del ${fdate(k.fecha)}: ${k.res.titulo}`}:null},true);
+    k.docId=j.docId;k.url=j.url;k.pub=new Date().toISOString();k.estado='publicada';mark();closeM();render();
+    toast(j.anuncio&&String(j.anuncio).startsWith('error')?'Publicada, pero no se pudo crear el anuncio en Classroom':'Síntesis publicada'+(j.anuncio?' y anunciada en Classroom':''));
+  }catch(e){closeM();toast('No se pudo publicar: '+e.message)}
+}
+async function claseAcciones(d,b,c,cd){
+  const k=b.dataset.k?claseDe(c.id,b.dataset.k):(V.clase?claseDe(c.id,V.clase):null);
+  switch(d){
+    case'cl-open':V.clase=b.dataset.k;render();scrollTo(0,0);pintarThumbs();return true;
+    case'cl-back':V.clase=null;render();return true;
+    case'rec-start':await recStart(c.id,k.id);return true;
+    case'rec-pause':recPause();return true;
+    case'rec-resume':recResume();return true;
+    case'rec-stop':if(await ask('¿Terminar la grabación de esta clase? Podrás continuarla después si lo necesitas.','Terminar',false))recStop();return true;
+    case'cl-retry':(k.segs||[]).forEach(s=>{if(s.est==='error'){s.est=s.fileId?'subido':'cola';s.intentos=0;delete s.err}});mark();pump();render();return true;
+    case'adj-tog':{const a=k.adj[+b.dataset.i];a.usar=a.usar===false;mark();render();pintarThumbs();return true}
+    case'cl-gen':if(k.res&&!(await ask('¿Generar de nuevo? Se reemplazará la síntesis actual y tus correcciones.','Generar de nuevo')))return true;await generarResumen(c.id,k.id);return true;
+    case'cl-editres':editResM(k);return true;
+    case'cl-ok':k.revisado=true;mark();render();return true;
+    case'map-fit':{const m=document.querySelector('.mapbox');if(m){m.classList.toggle('fit');b.textContent=m.classList.contains('fit')?'Tamaño real':'Ajustar al ancho'}return true}
+    case'cl-png':{const d64=await mapaPNG(k.res.mapa);if(d64){const bin=atob(d64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);dl(`Mapa ${cursoNombre(c)} ${k.fecha}.png`,new Blob([u],{type:'image/png'}))}return true}
+    case'cl-copy':copy(k.url,'Enlace copiado: pégalo en Classroom o en un correo');return true;
+    case'cl-trans':{openM('<h2>Transcripción</h2><p class="muted">Cargando…</p>',true);try{const ids=(k.segs||[]).filter(s=>s.textoId).sort((a,b)=>a.n-b.n).map(s=>s.textoId);const j=await srv('textos',{ids});const txt=j.textos.join('\n\n');openM(`<h2>Transcripción</h2><p class="small muted">Generada con IA; puede tener errores.</p><div style="white-space:pre-wrap;max-height:60vh;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:12px">${esc(txt)}</div><div class="row end" style="margin-top:12px"><button class="btn" data-do="cl-copytxt">Copiar</button><button class="btn pri" data-do="modal-close">Cerrar</button></div>`,true);CL.txt=txt}catch(e){closeM();toast(e.message)}return true}
+    case'cl-copytxt':copy(CL.txt||'','Transcripción copiada');return true;
+    case'cl-del':{if(!(await ask('¿Eliminar esta clase? Se borran su audio, transcripción y fotos de tu Drive. Si ya la publicaste, el Google Doc se conserva.','Eliminar')))return true;
+      const ids=[...(k.segs||[]).flatMap(s=>[s.fileId,s.textoId]),...(k.adj||[]).map(a=>a.fileId)].filter(Boolean);
+      if(ids.length&&srvOk())srv('borrar_clase',{ids},true).catch(()=>{});
+      for(const it of await qAll().catch(()=>[]))if(it.kid===k.id)await qDel(it.id);
+      cd.clases=cd.clases.filter(x=>x!==k);V.clase=null;mark();render();return true}
+    case'en-add':{const w=$('#enodos');const id='n'+Date.now().toString(36);w.insertAdjacentHTML('beforeend',`<div class="row en" data-id="${id}" style="margin-bottom:6px"><input name="nt" placeholder="Nuevo concepto" style="flex:1 1 200px"><select name="np" style="flex:0 0 130px"><option>concepto</option><option>detalle</option><option>central</option></select><button type="button" class="btn sm ghost dan" data-do="en-del">✕</button></div>`);w.lastElementChild.querySelector('input').focus();return true}
+    case'en-del':b.closest('.en').remove();return true;
+    case'ee-add':{const nodos=[...document.querySelectorAll('#enodos .en')].map(r=>({id:r.dataset.id,t:r.querySelector('[name=nt]').value||'(nuevo)'}));const o=nodos.map(n=>`<option value="${esc(n.id)}">${esc(n.t.slice(0,40))}</option>`).join('');$('#eenl').insertAdjacentHTML('beforeend',`<div class="row ee" style="margin-bottom:6px"><select name="ed" style="flex:1 1 140px">${o}</select><input name="el" placeholder="se relaciona con" style="flex:1 1 120px"><select name="ea" style="flex:1 1 140px">${o}</select><button type="button" class="btn sm ghost dan" data-do="ee-del">✕</button></div>`);return true}
+    case'ee-del':b.closest('.ee').remove();return true;
+  }
+  return false;
+}
+async function cargarGasto(){if(!srvOk())return;try{const j=await srv('gasto');IA={gasto:j.gastoMes,tope:j.tope,ia:j.ia};if(V.tab==='clases')rerenderClase()}catch(e){}}
+
 /* ---------- exportar / respaldo ---------- */
 const safeSheet=s=>s.replace(/[\[\]:*?\/\\]/g,' ').slice(0,31);
 function tablasCurso(c){
@@ -619,11 +917,12 @@ function demo(){
 /* ---------- eventos ---------- */
 document.addEventListener('click',async ev=>{
   const b=ev.target.closest('[data-do]');if(!b)return;const d=b.dataset.do;const c=V.cid?C(V.cid):null,cd=c?S.cd[c.id]:null;
+  if(c&&CLASE_ACC.has(d)){try{await claseAcciones(d,b,c,cd)}catch(e){toast(e.message)}return}
   switch(d){
   case'go-inicio':V.view='inicio';render();scrollTo(0,0);break;
   case'go-est':V.view='est';render();scrollTo(0,0);break;
-  case'go-curso':V.view='curso';V.cid=b.dataset.id;if(b.dataset.t)V.tab=b.dataset.t;closeM();render();scrollTo(0,0);break;
-  case'tab':V.tab=b.dataset.t;render();break;
+  case'go-curso':V.view='curso';V.cid=b.dataset.id;V.clase=null;if(b.dataset.t)V.tab=b.dataset.t;closeM();render();scrollTo(0,0);break;
+  case'tab':V.tab=b.dataset.t;if(V.tab!=='clases'&&!REC.on)V.clase=null;render();if(V.tab==='clases')cargarGasto();break;
   case'modal-close':closeM();render();break;
   case'nuevo-curso':cursoM();break;
   case'respaldo':respaldoM();break;
@@ -680,6 +979,10 @@ document.addEventListener('submit',ev=>{
     if(!srvOk()){toast('Escribe la URL y la clave');return}
     (async()=>{try{await pull();toast('Conectado a la hoja '+(SY.hoja||''));G.err=null}catch(e){toast(e.message)}respaldoM();render()})()}
   else if(f.id==='fp'){const fd=new FormData(f);S.perfil={nombre:String(fd.get('nombre')).trim(),facultad:String(fd.get('facultad')).trim(),programa:String(fd.get('programa')).trim(),correo:String(fd.get('correo')||'').trim()};mark();closeM();render();toast('Perfil guardado')}
+  else if(f.id==='fkn'){const fd=new FormData(f),cd=S.cd[V.cid];cd.clases=cd.clases||[];const k={id:nid(),fecha:String(fd.get('fecha')||today()),tema:String(fd.get('tema')||'').trim(),estado:'nueva',segs:[],adj:[]};cd.clases.push(k);V.clase=k.id;mark();render();scrollTo(0,0)}
+  else if(f.id==='fkt'){const k=claseDe(V.cid,f.dataset.k),fd=new FormData(f);k.fecha=String(fd.get('fecha')||k.fecha);k.tema=String(fd.get('tema')||'').trim();mark();render();toast('Guardado')}
+  else if(f.id==='fres'){const k=claseDe(V.cid,f.dataset.k);leerResForm(f,k);k.revisado=false;mark();closeM();render();toast('Cambios guardados. Márcala como revisada cuando esté lista.')}
+  else if(f.id==='fpub'){const c=C(V.cid);publicar(c,claseDe(c.id,f.dataset.k),f)}
   else if(f.id==='fg'){S.cfg.semestre=new FormData(f).get('sem').trim()||S.cfg.semestre;mark('meta');closeM();render()}
 });
 document.addEventListener('input',ev=>{
@@ -699,6 +1002,7 @@ document.addEventListener('change',async ev=>{
     t.value=v==null?'':f1(v);t.className='gi '+gcls(v,c);mark('c_'+c.id);
     if(wasEval!==evaluada(cd,{id:t.dataset.a})){const ae=document.activeElement;const key=ae&&ae.classList.contains('gi')?[ae.dataset.a,ae.dataset.e]:null;render();if(key){const n=document.querySelector(`.gi[data-a="${key[0]}"][data-e="${key[1]}"]`);n&&n.focus()}}
     else{updRow(c,cd,t.dataset.e);const vs=cd.ins.map(e=>num(m[e])).filter(x=>x!=null);const fa=document.querySelector(`[data-fa="${t.dataset.a}"]`);if(fa)fa.textContent=f1(mean(vs))}}
+  else if(t.id==='kfile'&&t.files.length){const fs=[...t.files];t.value='';await adjuntar(V.cid,t.dataset.k,fs)}
   else if(t.id==='ifile'&&t.files[0]){try{pend=parseEst(await readFile(t.files[0]));prevImport()}catch(e){toast(e.message)}}
   else if(t.id==='cfile'&&t.files[0]){try{cls=analizaCls(await readFile(t.files[0]));prevCls()}catch(e){toast(e.message)}}
   else if(t.id==='jfile'&&t.files[0]){try{const d=JSON.parse(await t.files[0].text());if(!Array.isArray(d.cursos))throw new Error('El archivo no es un respaldo de esta app');if(!(await ask(`Restaurar ${d.cursos.length} cursos y ${Object.keys(d.est||{}).length} estudiantes, reemplazando los datos actuales?`,'Restaurar')))return;replaceAll(d);closeM();V.view='inicio';render();toast('Respaldo restaurado')}catch(e){toast(e.message)}}
@@ -720,7 +1024,7 @@ window.addEventListener('online',()=>{if(srvOk())pull().catch(()=>{})});
 function boot(){
   try{const d=JSON.parse(localStorage.getItem(LK)||'null');if(d&&Array.isArray(d.cursos))applyState(d)}catch(e){}
   mode='ok';render();syncUI();
-  if(srvOk())pull().catch(()=>{});
+  if(srvOk()){pull().catch(()=>{}).finally(()=>{pump();cargarGasto()})}
   if(!P().nombre)perfilM(true);
   if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
   window.addEventListener('load',()=>syncUI());

@@ -1,5 +1,5 @@
 // Libro de clase: service worker (funciona sin conexión; nunca guarda las respuestas del servicio de Google Sheets)
-const CACHE = 'lc-v2-2026-11-20';
+const CACHE = 'lc-v3-2026-11-27';
 const SHELL = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/usco-seal.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

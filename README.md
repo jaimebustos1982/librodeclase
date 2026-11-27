@@ -54,6 +54,34 @@ La aplicación web acepta solicitudes de cualquiera que tenga la URL, pero el sc
 - **Error de permisos:** vuelve a ejecutar `autorizar` (paso 5) y publica una nueva versión.
 - **Si la universidad restringe el acceso:** puedes descargar las calificaciones de Classroom en CSV y usar **Importar notas de Classroom** en la app.
 
+
+## Resúmenes de clase con IA (pestaña Clases)
+
+En cada curso puedes **grabar la clase**, agregar **fotos del tablero o tus diapositivas (imágenes o PDF)**, y la app genera un **mapa conceptual** con una síntesis: resumen, momentos de la clase, ecuaciones, términos clave, avisos y preguntas de repaso. Después de revisarla, la publicas para los estudiantes como **Google Doc** y, si el curso está vinculado, como **anuncio en Classroom**.
+
+### Cómo funciona
+- **Grabación por partes.** El audio se graba en partes de 10 minutos y cada parte se guarda primero en el dispositivo. Si se cae internet o se cierra la app, no se pierde: se sube cuando vuelva la conexión.
+- **Transcripción durante la clase.** Mientras grabas, cada parte se sube a tu Drive (carpeta `Libro de clase/Clases`) y se transcribe con Gemini. Al terminar la clase, casi todo está listo.
+- **Audio borrado.** Por defecto el audio se elimina en cuanto se transcribe; se conserva solo el texto. Esto se controla con `CONSERVAR_AUDIO` en el script.
+- **Revisión obligatoria.** La síntesis se puede editar (conceptos, relaciones, puntos) y solo se publica después de marcarla como revisada.
+- **Dudas solo para el docente.** Las preguntas que hicieron los estudiantes aparecen únicamente para ti y no se publican.
+
+### Configurar Gemini (una vez)
+1. Entra a <https://aistudio.google.com/apikey> y crea una clave de API. **Activa la facturación** en ese proyecto: en el nivel gratuito Google puede usar los datos para mejorar sus productos, y aquí hay voces de clase.
+2. En el editor de Apps Script de tu hoja, abre **Configuración del proyecto → Propiedades del script → Agregar propiedad**. Nombre: `GEMINI_API_KEY`; valor: tu clave.
+3. Reemplaza `Code.gs` y `appsscript.json` por las versiones de este repositorio (la versión 2 del servicio).
+4. Ejecuta `autorizar` y acepta los permisos nuevos: Drive, Documentos, conexión externa y anuncios de Classroom.
+5. **Implementar → Gestionar implementaciones → Editar → Nueva versión.** La URL no cambia.
+
+### Costos y tope
+- **Valores en el script:** `MODELO_GEMINI`, `PRECIO_ENTRADA_USD`, `PRECIO_SALIDA_USD` y `TOPE_MENSUAL_USD` (10 USD por defecto) están al inicio de la sección de resúmenes. El script lleva la cuenta del gasto estimado del mes y se detiene al llegar al tope.
+- **Precio actual:** con los precios de lanzamiento de Gemini Flash (USD 0,75 por millón de tokens de entrada y 3,75 de salida, vigentes hasta el 31 de diciembre de 2026), una clase de 2 horas cuesta del orden de **USD 0,25**. Con el precio estándar desde 2027 serían unos USD 0,50. Verifica en <https://ai.google.dev/gemini-api/docs/pricing>.
+
+### Recomendaciones
+- **Avisa a los estudiantes** al iniciar que la clase se graba para elaborar la síntesis. Sus voces son datos personales (Ley 1581 de 2012).
+- **Coloca el dispositivo cerca de ti** y mantén la app abierta con la pantalla encendida. La app pide al sistema no apagar la pantalla, pero si cambias de app la grabación puede detenerse.
+- **Revisa valores y ecuaciones** antes de publicar: la IA puede equivocarse con números dictados.
+
 ## Instalar
 
 - **Computador (Chrome o Edge):** botón **Instalar app** en la barra, o el ícono de instalación en la barra de direcciones.
